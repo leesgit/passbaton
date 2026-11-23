@@ -18,7 +18,8 @@ import { traceResumeEvent } from '../utils/resume-event.js';
 import { readTailLines, matchCompaction } from '../utils/compact-id.js';
 import { readRunOrigin } from '../utils/run-origin.js';
 import { viaWithBasis } from '../utils/summary-source.js';
-import { readRoutingDeclaration, releaseCommand, routedBlock, currentRoute, routeClearedBlock, isWorkspaceRootCwd, routeRowId } from '../utils/routing.js';
+import { readRoutingDeclaration, releaseCommand, routedBlock, currentRoute, routeClearedBlock, isWorkspaceRootCwd, routeRowId, recordAttribution } from '../utils/routing.js';
+import { staleAge } from '../utils/db-age.js';
 
 interface SessionInput {
   cwd?: string;
@@ -132,26 +133,27 @@ const CARD_CHARS = clampCardChars(process.env.PASSBATON_CARD_CHARS, 3200);
  *     대체 sessions 행이면 그 행의 summary_source. 칸이 없거나 NULL 이면 via unknown(글 모양으로 추정하지 않는다).
  */
 // src: 2.8 (PB170-100 N3) 주입 원장의 원천 식별 — active_context · sessions:<id> · none (출력에는 쓰지 않는다)
-type PickedState = { text: string; blockers: string | null; meta: string | null; via: string | null; src?: string };
+// at: L-74 — 고른 기록의 DB 시각(낡음 경고용 · 출력 글은 meta 가 따로 낸다)
+type PickedState = { text: string; blockers: string | null; meta: string | null; via: string | null; src?: string; at?: string | null };
 function selectState(db: Database.Database, project: string, thisOrigin: 'loop' | 'unknown'): PickedState | null {
   const activeCols = new Set((db.prepare('PRAGMA table_info(active_context)').all() as Array<{ name: string }>).map(c => c.name));
   const active = db.prepare(`SELECT current_state, blockers, updated_at${activeCols.has('state_source') ? ', state_source' : ''}${activeCols.has('state_basis') ? ', state_basis' : ''} FROM active_context WHERE project = ?`).get(project) as
     { current_state: string | null; blockers: string | null; updated_at: string | null; state_source?: string | null; state_basis?: string | null } | undefined;
   if (!active?.current_state) return null;
   const via = viaWithBasis(active.state_source, active.state_basis);
-  if (thisOrigin === 'loop') return { text: active.current_state, blockers: active.blockers, meta: null, via, src: 'active_context' };
+  if (thisOrigin === 'loop') return { text: active.current_state, blockers: active.blockers, meta: null, via, src: 'active_context', at: active.updated_at };
 
   const cols = new Set((db.prepare('PRAGMA table_info(sessions)').all() as Array<{ name: string }>).map(c => c.name));
   const when = (t: string | null | undefined) => (t ? `recorded ${t.slice(0, 16)} (DB time)` : 'recorded ?');
   if (!cols.has('run_origin')) {
     // 2.7.2 까지의 DB — 출처를 확인할 수 없다(loop 로 확인된 행이 없다)
-    return { text: active.current_state, blockers: active.blockers, meta: `${when(active.updated_at)} · origin unknown`, via, src: 'active_context' };
+    return { text: active.current_state, blockers: active.blockers, meta: `${when(active.updated_at)} · origin unknown`, via, src: 'active_context', at: active.updated_at };
   }
   const linked = db.prepare('SELECT run_origin FROM sessions WHERE project = ? AND last_work = ?')
     .all(project, active.current_state) as Array<{ run_origin: string | null }>;
   if (!linked.some(r => r.run_origin === 'loop')) {
     const how = linked.length > 0 ? 'origin unknown' : 'origin unknown · not linked to a session record';
-    return { text: active.current_state, blockers: active.blockers, meta: `${when(active.updated_at)} · ${how}`, via, src: 'active_context' };
+    return { text: active.current_state, blockers: active.blockers, meta: `${when(active.updated_at)} · ${how}`, via, src: 'active_context', at: active.updated_at };
   }
 
   // 확인된 loop 기록 → 버린다. loop 를 뺀 최신 적격 행 하나.
@@ -185,7 +187,7 @@ function selectState(db: Database.Database, project: string, thisOrigin: 'loop' 
   }
   // MCP session_end 는 blockers 를 issues 에 글 그대로 적는다(훅 행은 JSON 메타). 같은 행의 것만 붙인다.
   const blockers = row.issues && row.issues.trim() !== '' && parse<unknown>(row.issues, undefined) === undefined ? row.issues : null;
-  return { text: row.last_work, blockers, meta: `${when(row.timestamp)} · origin unknown · newer loop records excluded`, via: viaWithBasis(row.summary_source, row.summary_basis), src: `sessions:${row.id}` };
+  return { text: row.last_work, blockers, meta: `${when(row.timestamp)} · origin unknown · newer loop records excluded`, via: viaWithBasis(row.summary_source, row.summary_basis), src: `sessions:${row.id}`, at: row.timestamp };
 }
 
 // 2.8 (PB170-100 N3): 카드 조각의 원천 식별 — 원천마다 경로@sha1(못 읽었으면 결과)
@@ -219,6 +221,12 @@ function loadContext(dbPath: string, project: string, source?: string, projectPa
       tokenBudget -= estimateTokens(card.text);
     }
 
+    // L-74 (2026-11-24): State·Recent 를 읽을 프로젝트. 기본은 루트(기존 동작).
+    //   이 세션이 하위 프로젝트로 라우팅돼 있고 `routing.record: "target"` 이면 Stop 은 그 턴들을 **대상 이름으로** 적는다
+    //   (session-end · recordAttribution). 그런데 컴팩션·재개 카드는 루트 이름으로 읽어, 라우팅된 작업 대신 루트에 남은
+    //   며칠 전 다른 작업이 「Last recorded state」 로 나왔다(실측 rebirth-life 11-24). 읽는 쪽도 같은 귀속 규칙을 쓴다
+    //   (Astra reply-4: 「Recent뿐 아니라 State·검색·재개 카드에서 프로젝트 범위를 일관되게」). 새 세션(startup)은 선택이 없다.
+    let readProject = project;
     // [Priority 0b] 2.7 (PB139-12): 이 세션이 루트에서 고른 하위 프로젝트 — 컴팩션·재개 뒤에도 선택을 잇는다.
     //   새 세션(startup)은 선택이 없다(세션별). 설정에서 사라진 선택은 내지 않는다.
     //   ★ 루트 판별은 UserPromptSubmit 과 같은 규칙(실제 cwd ↔ 루트 실제 경로 · reply-147 ①).
@@ -236,6 +244,8 @@ function loadContext(dbPath: string, project: string, source?: string, projectPa
               decl.disabled ?? (decl.commands.size === 0 ? 'routing is no longer declared' : `${row.command} no longer maps to ${row.target_rel}`)), routeRowId(row)));
           } else {
             const block = routedBlock(row.command, t, project, releaseCommand(decl), CARD_CHARS, decl.record);
+            const att = recordAttribution(db, decl, sessionId, project);
+            if (att.routedFrom) readProject = att.project;
             const cost = estimateTokens(block.text);
             if (tokenBudget > cost) {
               lines.push(led.add('routed-card', block.text, [routeRowId(row), ...block.sources].join(',')));
@@ -288,7 +298,7 @@ function loadContext(dbPath: string, project: string, source?: string, projectPa
 
     // [Priority 1] 현재 상태
     // 2.7.3 (reply-156 PB156-100): 대화 카드(현재 출처 ≠ loop)는 확인된 loop 기록을 State 로 쓰지 않는다 — selectState 참고.
-    const picked = selectState(db, project, readRunOrigin());
+    const picked = selectState(db, readProject, readRunOrigin());
     if (picked) {
       // 카드가 있으면 State 는 「마지막으로 기록된 것」일 뿐이다 — 정본은 카드 쪽이다.
       // 컴팩션 직후라도 이 값은 마지막 Stop 이 적은 것이지 컴팩션이 만든 것이 아니다(2.6.1).
@@ -296,8 +306,11 @@ function loadContext(dbPath: string, project: string, source?: string, projectPa
         : source === 'compact' ? '📍 **Last recorded state** (DB · from the last Stop, not from this compaction)'
         : '📍 **State**';
       // 2.7.3 (PB165-200): 생성 출처를 맨 앞에 — 「assistant 가 그렇게 말했다」 가 검증 결과처럼 읽히지 않게
-      const tail = [picked.via, picked.meta].filter(Boolean).join(' · ');
-      const stateBlock = `${stateLabel}: ${picked.text}${tail ? ` _(${tail})_` : ''}` + (picked.blockers ? `\n🚧 **Blocker**: ${picked.blockers}` : '');
+      const tail = [readProject !== project ? `routed project ${readProject}` : null, picked.via, picked.meta].filter(Boolean).join(' · ');
+      // L-74: 24 시간 넘게 낡았으면 글로 적는다 — 시각만 찍어 두면 읽는 쪽이 지금과 비교해야 한다
+      const age = staleAge(picked.at, Date.now());
+      const stale = age ? `\n⚠ **Stale** — this record is ${age}; it may be from an earlier, different block of work. Check the repo before acting on it.` : '';
+      const stateBlock = `${stateLabel}: ${picked.text}${tail ? ` _(${tail})_` : ''}${stale}` + (picked.blockers ? `\n🚧 **Blocker**: ${picked.blockers}` : '');
       const cost = estimateTokens(stateBlock);
       if (tokenBudget > cost) {
         lines.push(led.add('state', stateBlock, picked.src));
@@ -458,7 +471,7 @@ function renderFileEvidence(row: {
         AND last_work != ''
         AND length(last_work) > 15
       ORDER BY timestamp DESC LIMIT 3
-    `).all(project) as Array<{
+    `).all(readProject) as Array<{
       id: number; last_work: string; next_tasks: string; issues: string; timestamp: string;
       user_intent?: string | null; modified_files?: string | null;
       workspace_writes?: string | null; file_coverage?: string | null;
@@ -467,7 +480,10 @@ function renderFileEvidence(row: {
 
     // 2.7.3 (PB154-C): loop 최소 카드면 Recent Sessions 를 싣지 않는다(행은 그대로 · 노출만)
     if (recentSessions.length > 0 && tokenBudget > 100 && !card?.minimal) {
-      const sessionLines: string[] = ['## Recent Sessions'];
+      // L-74: 라우팅된 프로젝트를 읽었으면 그렇다고 · 가장 최근 행이 24 시간 넘게 낡았으면 머리에 적는다
+      const recentAge = staleAge(recentSessions[0].timestamp, Date.now());
+      const recentNotes = [readProject !== project ? `routed project ${readProject}` : null, recentAge ? `⚠ newest record is ${recentAge}` : null].filter(Boolean);
+      const sessionLines: string[] = [`## Recent Sessions${recentNotes.length ? ` (${recentNotes.join(' · ')})` : ''}`];
       for (const [i, session] of recentSessions.entries()) {
         // P1-3 (2026-08-10): 60자는 문장 중간을 잘라 요약이 무의미했다(실측 최근30일 326/376 절단, AVG 121.9자).
         // 140자로 확대 — 예산 초과 시 이 블록은 통째로 skip되는 구조라 오버플로 위험 없음.

@@ -1,0 +1,33 @@
+/**
+ * L-74 (2026-11-24) — DB 기록이 낡았는지 카드에 적는다.
+ *
+ * 관찰: compact 재개 카드의 「Last recorded state」·Recent Sessions 가 5 일 묵은 다른 작업 블록이었는데 경고가
+ *   없었다(rebirth-life · 평가지 V2). 시각은 `recorded 2026-11-19 08:54 (DB time)` 로만 찍혀, 읽는 쪽이 지금과 비교해야 했다.
+ *
+ * 계약:
+ *   - DB 시각은 SQLite `datetime('now')`(UTC · `YYYY-MM-DD HH:MM:SS`)다. 그 모양이 아니면 판정하지 않는다(null) —
+ *     시간대를 지어내지 않는다.
+ *   - 카드 시각보다 24 시간 넘게 앞서면 경고 글을 돌려준다. 미래 시각(시계 역행)은 경고하지 않는다(낡음이 아니다).
+ *   - 경고는 「낡았다」 만 말한다 — 「틀렸다」·「다른 작업이다」 를 단정하지 않는다.
+ */
+
+export const STALE_HOURS = 24;
+
+const DB_TIME = /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})$/;
+
+/** DB 시각(UTC) → ms. 모양이 다르면 undefined. */
+export function dbTimeMs(t: string | null | undefined): number | undefined {
+  const m = t ? DB_TIME.exec(t.trim()) : null;
+  if (!m) return undefined;
+  const ms = Date.parse(`${m[1]}T${m[2]}Z`);
+  return Number.isFinite(ms) ? ms : undefined;
+}
+
+/** 낡았으면 `N.N days old` 꼴의 나이 글, 아니면 null. */
+export function staleAge(t: string | null | undefined, nowMs: number, hours = STALE_HOURS): string | null {
+  const ms = dbTimeMs(t);
+  if (ms === undefined) return null;
+  const ageH = (nowMs - ms) / 3_600_000;
+  if (!(ageH > hours)) return null;
+  return ageH >= 48 ? `${(ageH / 24).toFixed(1)} days old` : `${Math.round(ageH)} hours old`;
+}

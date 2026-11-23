@@ -203,7 +203,7 @@ export function buildHandoverContext(
   return context;
 }
 
-/** 핸드오버 창: 마지막 컴팩션 경계(또는 요약) **뒤**, 그중 마지막 MAX_WINDOW 줄. */
+/** 핸드오버 창: 마지막 컴팩션 경계(또는 요약) **뒤**, 그중 마지막 MAX_WINDOW 줄 — 마지막 사람 요청이 그보다 앞이면 거기부터(L-73). */
 const MAX_WINDOW = 200;
 
 export interface HandoverSnapshot {
@@ -225,7 +225,17 @@ export function snapshotHandover(entries: TranscriptLine[], bases: string[]): Ha
     const e = entries[i];
     if (e.subtype === 'compact_boundary' || e.isCompactSummary) { start = i + 1; break; }
   }
-  const window = entries.slice(start).slice(-MAX_WINDOW);
+  // ★ L-73 (2026-11-24): 창이 마지막 사람 요청 앞에서 끝나면 안 된다. 창은 **날 줄 수**라 호스트의 장부 줄
+  //   (api-request·mode·queue-operation·last-prompt·attachment …)이 대부분을 먹는다 — 실측(rebirth-life 컴팩션 11-23):
+  //   사람 요청 뒤 422 줄 중 대화 줄 129 · 마지막 200 줄에 사람 요청 0 → 「not identified」. 그래서 경계 뒤 구간에서
+  //   마지막 사람 요청을 찾아 창 시작을 거기까지 넓힌다. 깨진 줄·닫히지 않은 봉투 검사는 넓힌 창 전체에 그대로 건다.
+  const region = entries.slice(start);
+  let from = Math.max(0, region.length - MAX_WINDOW);
+  for (let i = region.length - 1; i >= 0; i--) {
+    const m = entriesToMessages([region[i]])[0];
+    if (m?.role === 'user' && !m.uncertain) { from = Math.min(from, i); break; }
+  }
+  const window = region.slice(from);
   const all = entriesToMessages(window);
   const messages = all.filter(m => !m.uncertain);
   // ★ 창 안에 읽지 못한 줄이 있으면 핸드오버를 만들지 않는다 — 버린 줄이 더 최근 요청일 수 있다.
