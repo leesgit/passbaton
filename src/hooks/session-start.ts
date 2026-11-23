@@ -480,10 +480,11 @@ function renderFileEvidence(row: {
 
     // 2.7.3 (PB154-C): loop 최소 카드면 Recent Sessions 를 싣지 않는다(행은 그대로 · 노출만)
     if (recentSessions.length > 0 && tokenBudget > 100 && !card?.minimal) {
-      // L-74: 라우팅된 프로젝트를 읽었으면 그렇다고 · 가장 최근 행이 24 시간 넘게 낡았으면 머리에 적는다
+      // L-74: 라우팅된 프로젝트를 읽었으면 그렇다고 · 가장 최근 행이 24 시간 넘게 낡았으면 그렇다고 — 머리 바로 아래 들여쓴 한 줄.
+      //   ⛔ 머리 줄 `## Recent Sessions` 자체는 바꾸지 않는다(그 줄로 절을 찾는 소비자·시험이 있다).
       const recentAge = staleAge(recentSessions[0].timestamp, Date.now());
       const recentNotes = [readProject !== project ? `routed project ${readProject}` : null, recentAge ? `⚠ newest record is ${recentAge}` : null].filter(Boolean);
-      const sessionLines: string[] = [`## Recent Sessions${recentNotes.length ? ` (${recentNotes.join(' · ')})` : ''}`];
+      const sessionLines: string[] = ['## Recent Sessions', ...(recentNotes.length ? [`  _(${recentNotes.join(' · ')})_`] : [])];
       for (const [i, session] of recentSessions.entries()) {
         // P1-3 (2026-08-10): 60자는 문장 중간을 잘라 요약이 무의미했다(실측 최근30일 326/376 절단, AVG 121.9자).
         // 140자로 확대 — 예산 초과 시 이 블록은 통째로 skip되는 구조라 오버플로 위험 없음.

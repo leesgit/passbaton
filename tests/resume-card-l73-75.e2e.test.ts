@@ -169,7 +169,8 @@ describe.skipIf(!built)('L-74 — a routed compact card reads State and Recent f
     expect(state).not.toContain('ROOT-FACT');
     const recent = section(out, '## Recent Sessions');
     expect(recent).toContain('GAMEA-FACT');
-    expect(recent.split('\n')[0]).toContain('routed project game-a');
+    expect(recent.split('\n')[0]).toBe('## Recent Sessions');                 // the header line itself is unchanged
+    expect(recent.split('\n')[1]).toBe('  _(routed project game-a)_');
     expect(recent).not.toContain('ROOT-FACT');
     expect(state).not.toContain('Stale');                                  // fresh rows: no warning
   });
@@ -199,6 +200,6 @@ describe.skipIf(!built)('L-74 — a routed compact card reads State and Recent f
     const state = section(out, '📍 **Last recorded state**');
     expect(state).toContain('GAMEA-FACT');
     expect(state).toMatch(/⚠ \*\*Stale\*\* — this record is 5\.0 days old/);
-    expect(section(out, '## Recent Sessions').split('\n')[0]).toContain('⚠ newest record is 5.0 days old');
+    expect(section(out, '## Recent Sessions').split('\n')[1]).toBe('  _(routed project game-a · ⚠ newest record is 5.0 days old)_');
   });
 });
