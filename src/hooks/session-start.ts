@@ -123,7 +123,7 @@ const CARD_CHARS = clampCardChars(process.env.PASSBATON_CARD_CHARS, 3200);
  * 같은 요약을 `sessions.last_work` 에도 적으므로, 연결은 「같은 프로젝트·같은 글」 의 sessions 행으로만 한다.
  *
  * ⛔ 계약:
- *   - 현재 출처가 loop 면 기존 동작 그대로(active_context · 표시 없음).
+ *   - 현재 출처가 loop 면 기록은 기존 그대로(active_context) · 시각·출처(loop/unknown)·「이전 실행의 기록」 표시를 붙인다.
  *   - 대화 카드: active_context 가 확인된 loop 행과 연결되면 쓰지 않는다. 그 대신 **loop 를 뺀 최신 적격 sessions 행
  *     하나**에서 글·시각·출처를 모두 가져온다(행을 섞지 않는다 · 다른 행의 Blocker 도 붙이지 않는다).
  *     적격 = Recent 와 같은 글 거름 + Stop 이 State 를 덮는 규칙(이번 턴에 일한 증거)과 같은 기준.
@@ -142,10 +142,15 @@ function selectState(db: Database.Database, project: string, thisOrigin: 'loop' 
     { current_state: string | null; blockers: string | null; updated_at: string | null; state_source?: string | null; state_basis?: string | null } | undefined;
   if (!active?.current_state) return null;
   const via = viaWithBasis(active.state_source, active.state_basis);
-  if (thisOrigin === 'loop') return { text: active.current_state, blockers: active.blockers, meta: null, via, src: 'active_context', at: active.updated_at };
-
   const cols = new Set((db.prepare('PRAGMA table_info(sessions)').all() as Array<{ name: string }>).map(c => c.name));
   const when = (t: string | null | undefined) => (t ? `recorded ${t.slice(0, 16)} (DB time)` : 'recorded ?');
+  if (thisOrigin === 'loop') {
+    // 원인 B: 자동 세션끼리 서로의 State 를 자기 「마지막 상태」 로 읽지 않게 — 고르는 기록은 그대로, 시각·출처만 붙인다.
+    const fromLoop = cols.has('run_origin') && (db.prepare('SELECT run_origin FROM sessions WHERE project = ? AND last_work = ?')
+      .all(project, active.current_state) as Array<{ run_origin: string | null }>).some(r => r.run_origin === 'loop');
+    const meta = `${when(active.updated_at)} · ${fromLoop ? 'origin loop' : 'origin unknown'} · written by an earlier run, not this run's own last state`;
+    return { text: active.current_state, blockers: active.blockers, meta, via, src: 'active_context', at: active.updated_at };
+  }
   if (!cols.has('run_origin')) {
     // 2.7.2 까지의 DB — 출처를 확인할 수 없다(loop 로 확인된 행이 없다)
     return { text: active.current_state, blockers: active.blockers, meta: `${when(active.updated_at)} · origin unknown`, via, src: 'active_context', at: active.updated_at };

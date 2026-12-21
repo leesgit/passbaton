@@ -135,11 +135,11 @@ describe.skipIf(!built)('PB156-100 대화 카드의 State — 확인된 loop 기
     expect(s[0]).not.toContain('BLOCKED');
   });
 
-  it('현재 세션이 loop 면 기존 동작 — active_context 그대로 · 출처 표시 없음(생성 출처만 — 옛 행이라 unknown)', () => {
+  it('현재 세션이 loop 면 active_context 그대로 · 시각·출처(loop)·「이전 실행의 기록」 표시를 붙인다(원인 B)', () => {
     const { ws, proj, dbPath } = workspace();
     seed(dbPath, ROWS, LOOP_ACTIVE);
     expect(stateLines(start(ws, proj, 'loop'))).toEqual([
-      `📍 **State**: ${ROWS[4].work} _(via unknown)_`,
+      `📍 **State**: ${ROWS[4].work} _(via unknown · recorded 2026-10-23 05:00 (DB time) · origin loop · written by an earlier run, not this run's own last state)_`,
       '🚧 **Blocker**: loop 쪽 블로커',
     ]);
   });
