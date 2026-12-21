@@ -490,6 +490,19 @@ describe.skipIf(!built)('UserPromptSubmit — 기계 턴에서는 지시문을 �
     expect(rows(dbPath)[0].context).toBe('절대 main 에 직접 푸시하지 마');
     expect(sessionStart(proj, ws)).toContain('절대 main 에 직접 푸시하지 마');
   });
+
+  it('L-77: Directives 각 줄에 DB 기록 날짜가 붙는다 — 옛 지시를 지금 지시로 오해하지 않게', () => {
+    const { ws, proj, dbPath } = monorepo('game');
+    const db = new Database(dbPath);
+    const dir = db.prepare("INSERT INTO user_directives (project, directive, priority, context, created_at) VALUES ('game', ?, ?, ?, ?)");
+    dir.run('게임 코어에는 float 을 쓰지 말 것', 'high', '게임 코어에는 float 을 쓰지 말 것', '2026-11-03 09:15:00');
+    dir.run('반드시 pnpm 으로', 'normal', '반드시 pnpm 으로', '2026-12-20 18:40:00');
+    db.close();
+    const out = sessionStart(proj, ws);
+    expect(out).toContain('## Directives');
+    expect(out).toContain('- 🔴 게임 코어에는 float 을 쓰지 말 것 _(recorded 2026-11-03 (DB time))_');
+    expect(out).toContain('- 📎 반드시 pnpm 으로 _(recorded 2026-12-20 (DB time))_');
+  });
 });
 
 describe.skipIf(!built)('MCP 읽기 전용 모드 (PASSBATON_READONLY)', () => {

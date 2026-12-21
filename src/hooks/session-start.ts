@@ -541,12 +541,12 @@ function renderFileEvidence(row: {
     // [Priority 3] 사용자 지시사항 (가장 중요 - 예산 부족해도 high priority는 포함)
     try {
       const directives = (db.prepare(`
-        SELECT directive, priority, context FROM user_directives
+        SELECT directive, priority, context, created_at FROM user_directives
         WHERE project = ?
         ORDER BY CASE priority WHEN 'high' THEN 3 WHEN 'normal' THEN 2 WHEN 'low' THEN 1 ELSE 0 END DESC,
                  created_at DESC
         LIMIT 200
-      `).all(project) as Array<{ directive: string; priority: string; context: string | null }>)
+      `).all(project) as Array<{ directive: string; priority: string; context: string | null; created_at: string | null }>)
         // 저장 뒤에 규칙이 강화됐을 수 있다 — 이미 DB 에 있는 행도 지금 규칙(출처 + 문장)으로 다시 본다.
         // 앞쪽 행이 전부 무효여도 뒤의 유효 지시가 밀려나지 않게 넉넉히 읽고 거른 뒤 자른다.
         .map(d => ({ ...d, directive: revalidateDirective(d.directive, d.context) ?? '' }))
@@ -554,10 +554,12 @@ function renderFileEvidence(row: {
         .slice(0, 5);
 
       if (directives.length > 0) {
+        // L-77: 날짜 없는 옛 지시가 자동·신규 세션에서 「지금 지시」 로 읽혔다 — DB 기록일(마지막으로 다시 말한 날)을 붙인다.
+        const recorded = (d: { created_at: string | null }) => ` _(recorded ${d.created_at?.slice(0, 10) || '?'} (DB time))_`;
         const directiveLines = ['## Directives'];
         for (const d of directives) {
           const icon = d.priority === 'high' ? '🔴' : '📎';
-          directiveLines.push(`- ${icon} ${d.directive}`);
+          directiveLines.push(`- ${icon} ${d.directive}${recorded(d)}`);
         }
         const cost = estimateTokens(directiveLines.join('\n'));
         // 지시사항은 예산 초과해도 high priority는 포함
@@ -567,7 +569,7 @@ function renderFileEvidence(row: {
           tokenBudget -= cost;
         } else if (highOnly.length > 0) {
           const criticalLines = ['## Directives'];
-          for (const d of highOnly) criticalLines.push(`- 🔴 ${d.directive}`);
+          for (const d of highOnly) criticalLines.push(`- 🔴 ${d.directive}${recorded(d)}`);
           lines.push(led.add('directives', criticalLines.join('\n'), `n:${highOnly.length}`), '');
           led.omit('directives', 'budget-normal-priority', `n:${directives.length - highOnly.length}`);
           tokenBudget -= estimateTokens(criticalLines.join('\n'));
