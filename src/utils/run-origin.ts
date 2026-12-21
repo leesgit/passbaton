@@ -36,8 +36,14 @@ export function readRunOrigin(env: NodeJS.ProcessEnv = process.env): RunOrigin {
  * `CLAUDE_CODE_ENTRYPOINT` 를 `sdk-*`(sdk-cli · sdk-ts · sdk-py)로 둔다. 훅은 그 환경을 물려받는다.
  * ops-hub 자동 작업(워크트리든 본체든)이 여기에 걸린다. 그런 실행의 정본은 작업 프롬프트이고,
  * DB 의 State 는 늘 **다른 실행이 남긴 기록**이다. 미설정·그 밖의 값 = 헤드리스 아님(대화라고 단정하지는 않는다).
+ *
+ * L-74 재발(T261222-5d040d): 자동 실행기가 직접 알리는 명시 신호 `PASSBATON_HEADLESS=1` 도 받는다 —
+ * 실행기(ops-hub 등)가 `CLAUDE_CODE_ENTRYPOINT` 에 기대지 않고 출처를 넘길 수 있게. 값은 정확히 `1`(앞뒤 공백만 허용).
  */
+export const HEADLESS_ENV = 'PASSBATON_HEADLESS';
+
 export function isHeadless(env: NodeJS.ProcessEnv = process.env): boolean {
+  if (env[HEADLESS_ENV]?.trim() === '1') return true;
   const v = env.CLAUDE_CODE_ENTRYPOINT;
   return typeof v === 'string' && v.trim().startsWith('sdk-');
 }

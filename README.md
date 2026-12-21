@@ -139,6 +139,8 @@ excerpts of them first**, each with its line range and a content hash:
   (off by default) For runners that cannot pass `PASSBATON_ROLE`: with `PASSBATON_HEADLESS_AS_LOOP=1` (e.g. in the `env` block
   of Claude Code `settings.json`), a headless run (`CLAUDE_CODE_ENTRYPOINT=sdk-*`, i.e. `claude -p`/SDK) whose `PASSBATON_ROLE`
   is unset or empty counts as `loop`. An explicit `PASSBATON_ROLE` value is never overridden.
+  A runner may also mark a run as headless explicitly with `PASSBATON_HEADLESS=1` (exactly `1`); headless sessions — repo root or
+  worktree — head the card's State line with **Record from another run** instead of **State**.
 - (v2.7.3+) **Conversation cards hide confirmed loop rows** from *Recent Sessions* (filtered in SQL before `LIMIT 3`, rows are never
   deleted); `unknown` rows stay and are tagged `[origin unknown]`. A loop session keeps the old behaviour.
   The same applies to the card's **📍 State** line: if the stored state links to a confirmed loop row, the card shows the newest

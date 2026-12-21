@@ -56,7 +56,9 @@ function start(ws: string, home: string, cwd: string, entry?: string): string {
   const env: NodeJS.ProcessEnv = { ...process.env, WORKSPACE_ROOT: ws, HOME: home, USERPROFILE: home };
   delete env.PASSBATON_ROLE;
   delete env.CLAUDE_CODE_ENTRYPOINT;
-  if (entry !== undefined) env.CLAUDE_CODE_ENTRYPOINT = entry;
+  delete env.PASSBATON_HEADLESS;
+  if (entry === 'PASSBATON_HEADLESS=1') env.PASSBATON_HEADLESS = '1';
+  else if (entry !== undefined) env.CLAUDE_CODE_ENTRYPOINT = entry;
   const r = spawnSync('node', [SESSION_START], { input: JSON.stringify({ cwd, session_id: 'S', source: 'startup' }), encoding: 'utf-8', env });
   expect(r.status, `session-start exit (stderr: ${r.stderr?.slice(0, 300)})`).toBe(0);
   return r.stdout;
@@ -70,6 +72,14 @@ describe('L-76 확장 isHeadless', () => {
     expect(isHeadless({ CLAUDE_CODE_ENTRYPOINT: 'cli' })).toBe(false);
     expect(isHeadless({ CLAUDE_CODE_ENTRYPOINT: '' })).toBe(false);
     expect(isHeadless({})).toBe(false);
+  });
+
+  it('L-74 재발: 명시 신호 PASSBATON_HEADLESS=1 도 헤드리스 · 그 밖의 값은 아님', () => {
+    expect(isHeadless({ PASSBATON_HEADLESS: '1' })).toBe(true);
+    expect(isHeadless({ PASSBATON_HEADLESS: ' 1 ', CLAUDE_CODE_ENTRYPOINT: 'cli' })).toBe(true);
+    expect(isHeadless({ PASSBATON_HEADLESS: '0' })).toBe(false);
+    expect(isHeadless({ PASSBATON_HEADLESS: 'true' })).toBe(false);
+    expect(isHeadless({ PASSBATON_HEADLESS: '' })).toBe(false);
   });
 });
 
@@ -86,6 +96,14 @@ describe.skipIf(!built)('L-76 확장 헤드리스 State 표시', () => {
     const { ws, wt, home, dbPath } = workspace();
     seed(dbPath);
     const s = stateLine(start(ws, home, wt, 'sdk-cli'));
+    expect(s).toContain(OTHER);
+    expect(s.startsWith('📍 **Record from another run**')).toBe(true);
+  });
+
+  it('L-74 재발: 본체(레포 루트) cwd + PASSBATON_HEADLESS=1 → 「Record from another run」', () => {
+    const { ws, proj, home, dbPath } = workspace();
+    seed(dbPath);
+    const s = stateLine(start(ws, home, proj, 'PASSBATON_HEADLESS=1'));
     expect(s).toContain(OTHER);
     expect(s.startsWith('📍 **Record from another run**')).toBe(true);
   });
