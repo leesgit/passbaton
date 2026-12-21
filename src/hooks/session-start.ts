@@ -21,6 +21,7 @@ import { readRunOrigin, isHeadless, type RunOrigin } from '../utils/run-origin.j
 import { viaWithBasis } from '../utils/summary-source.js';
 import { readRoutingDeclaration, releaseCommand, routedBlock, currentRoute, routeClearedBlock, isWorkspaceRootCwd, routeRowId, recordAttribution } from '../utils/routing.js';
 import { staleAge } from '../utils/db-age.js';
+import { hotFileLabels } from '../utils/hot-files.js';
 
 interface SessionInput {
   cwd?: string;
@@ -872,7 +873,9 @@ function renderFileEvidence(row: {
         ).all(project) as Array<{ file_path: string; access_count: number }>;
         if (hot.length > 0) {
           // Windows 경로(역슬래시)도 파일명만 — 전에는 전체 절대 경로가 그대로 나갔다.
-        const files = hot.map(h => `${h.file_path.split(/[\\/]/).pop()} (${h.access_count}×)`).join(', ');
+          // 이름이 겹치면(index.html 여러 개 등) 상위 폴더를 겹치지 않을 때까지 붙인다.
+          const labels = hotFileLabels(hot.map(h => h.file_path));
+          const files = hot.map((h, i) => `${labels[i]} (${h.access_count}×)`).join(', ');
           const hotLine = `\n**Hot files** (you edit these most here): ${files}`;
           lines.push(led.add('hot-files', hotLine, `hot_paths:${hot.length}`));
           tokenBudget -= estimateTokens(hotLine);
