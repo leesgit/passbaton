@@ -114,4 +114,17 @@ describe.skipIf(!built)('L-76 확장 헤드리스 State 표시', () => {
     expect(stateLine(start(ws, home, proj)).startsWith('📍 **State**: ')).toBe(true);
     expect(stateLine(start(ws, home, proj, 'cli')).startsWith('📍 **State**: ')).toBe(true);
   });
+
+  // T261222-225b9d: State 머리만 바뀌고 Recent 첫 줄은 표시 없이 나와 이번 실행의 마지막 상태처럼 읽혔다
+  const RECENT_NOTE = 'records of other runs (headless/automated session — not this run)';
+  it('헤드리스: Recent Sessions 머리 아래에도 「다른 실행의 기록」 표시 · 대화는 없음', () => {
+    const { ws, proj, home, dbPath } = workspace();
+    seed(dbPath);
+    for (const entry of ['sdk-cli', 'PASSBATON_HEADLESS=1']) {
+      const out = start(ws, home, proj, entry);
+      expect(out, entry).toMatch(/## Recent Sessions\r?\n {2}_\(records of other runs \(headless\/automated session — not this run\)/);
+    }
+    expect(start(ws, home, proj)).not.toContain(RECENT_NOTE);
+    expect(start(ws, home, proj, 'cli')).not.toContain(RECENT_NOTE);
+  });
 });

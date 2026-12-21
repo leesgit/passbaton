@@ -610,7 +610,10 @@ function renderFileEvidence(row: {
       //   ⛔ 머리 줄 `## Recent Sessions` 자체는 바꾸지 않는다(그 줄로 절을 찾는 소비자·시험이 있다).
       const recentAge = staleAge(recentSessions[0].timestamp, Date.now());
       // ops-next (T261222-2d4fe2): task 출처면 머리 아래 같은 표시 — 이 목록은 다른 작업들의 기록이다
-      const recentNotes = [thisOrigin === 'task' ? 'records of other tasks (not this one)' : null,
+      // ops-next (T261222-225b9d): task 가 아닌 헤드리스(자동) 실행도 State 머리(「Record from another run」)와 같은 뜻을 여기 적는다 —
+      //   표시가 State 에만 있으면 아래 목록 첫 줄이 이번 실행의 마지막 상태처럼 읽힌다. loop 는 기존 그대로(자기 기록을 이어 쓴다).
+      const recentNotes = [thisOrigin === 'task' ? 'records of other tasks (not this one)'
+        : thisOrigin !== 'loop' && isHeadless() ? 'records of other runs (headless/automated session — not this run)' : null,
         readProject !== project ? `routed project ${readProject}` : null, recentAge ? `⚠ newest record is ${recentAge}` : null].filter(Boolean);
       const sessionLines: string[] = ['## Recent Sessions', ...(recentNotes.length ? [`  _(${recentNotes.join(' · ')})_`] : [])];
       for (const [i, session] of recentSessions.entries()) {
