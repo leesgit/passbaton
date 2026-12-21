@@ -20,6 +20,17 @@ export function readRunOrigin(env: NodeJS.ProcessEnv = process.env): RunOrigin {
   return typeof v === 'string' && v.trim() === 'loop' ? 'loop' : 'unknown';
 }
 
+/**
+ * L-76 확장: 이번 프로세스가 **헤드리스(자동) 실행**인가 — Claude Code 는 `claude -p`·SDK 실행에서
+ * `CLAUDE_CODE_ENTRYPOINT` 를 `sdk-*`(sdk-cli · sdk-ts · sdk-py)로 둔다. 훅은 그 환경을 물려받는다.
+ * ops-hub 자동 작업(워크트리든 본체든)이 여기에 걸린다. 그런 실행의 정본은 작업 프롬프트이고,
+ * DB 의 State 는 늘 **다른 실행이 남긴 기록**이다. 미설정·그 밖의 값 = 헤드리스 아님(대화라고 단정하지는 않는다).
+ */
+export function isHeadless(env: NodeJS.ProcessEnv = process.env): boolean {
+  const v = env.CLAUDE_CODE_ENTRYPOINT;
+  return typeof v === 'string' && v.trim().startsWith('sdk-');
+}
+
 /** DB 칸 값을 출처로. NULL·모르는 값 = unknown. */
 export function originOf(raw: unknown): RunOrigin {
   return raw === 'loop' ? 'loop' : 'unknown';
