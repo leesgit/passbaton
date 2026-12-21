@@ -211,10 +211,10 @@ const checkoutLabel = (c: string | null | undefined) => (c === undefined ? 'chec
 /**
  * L-76: 워크트리 cwd 의 State — **같은 체크아웃**에서 적힌 최신 적격 행을 먼저 쓴다. 없으면 기존 selectState 결과에
  * 「다른 체크아웃」 꼬리표를 붙인다(지우지 않는다 · 마지막 상태로 읽히지 않게만).
- * here 가 null(본체 cwd)이면 selectState 그대로 — 본체 동작 불변.
+ * here 가 null(본체 cwd)이면 selectState 결과를 쓰되, 그것이 워크트리 행에서 왔으면 워크트리 행을 뺀 최신 적격 행으로
+ * 바꾸거나(없으면) 출처 꼬리표를 붙인다(L-76 후속 · 본체 세션이 .ops-wt 작업을 자기 마지막 상태로 읽던 문제).
  */
 function selectStateForCheckout(db: Database.Database, project: string, thisOrigin: 'loop' | 'unknown', here: string | null): PickedState | null {
-  if (here === null) return selectState(db, project, thisOrigin);
   const cols = new Set((db.prepare('PRAGMA table_info(sessions)').all() as Array<{ name: string }>).map(c => c.name));
   if (!cols.has('file_coverage')) return selectState(db, project, thisOrigin);
   const hasOrigin = cols.has('run_origin');
@@ -242,28 +242,48 @@ function selectStateForCheckout(db: Database.Database, project: string, thisOrig
     return cov?.source === 'turn_scoped' && parse<string[]>(r.modified_files, []).length > 0;
   };
   const when = (t: string | null | undefined) => (t ? `recorded ${t.slice(0, 16)} (DB time)` : 'recorded ?');
+  const pick = (row: typeof rows[number], where: string): PickedState => {
+    const blockers = row.issues && row.issues.trim() !== '' && parse<unknown>(row.issues, undefined) === undefined ? row.issues : null;
+    return { text: row.last_work, blockers, meta: `${when(row.timestamp)} · ${where}`,
+      via: viaWithBasis(row.summary_source, row.summary_basis), src: `sessions:${row.id}`, at: row.timestamp };
+  };
+  const tagged = (base: PickedState, from: string | null | undefined): PickedState => {
+    const tag = `⚠ not from this checkout (${checkoutLabel(here)}) — written in ${checkoutLabel(from)}; not this ${here === null ? 'checkout' : 'worktree'}'s last state`;
+    return { ...base, meta: base.meta ? `${base.meta} · ${tag}` : tag };
+  };
+
+  if (here === null) {
+    // L-76 후속: 본체 cwd — 기존 선택이 워크트리에서 적힌 것일 때만 손댄다(본체·모름 출처면 그대로).
+    // 워크트리 행을 뺀 최신 적격 행(본체 + 체크아웃 모름 옛 행)으로 바꾸고, 없으면 출처 꼬리표만 붙인다.
+    const base = selectState(db, project, thisOrigin);
+    if (!base || base.src === 'none') return base;
+    const from = stateCheckout(db, project, base);
+    if (typeof from !== 'string') return base;
+    const notWorktree = rows.filter(r => typeof rowCheckout(r.file_coverage) !== 'string');
+    // selectState 와 같이 커버리지 없는 행(MCP session_end·옛 훅)은 일한 것으로 본다
+    const row = notWorktree.find(r => !r.file_coverage || worked(r));
+    return row ? pick(row, `${checkoutLabel(rowCheckout(row.file_coverage))} · newer worktree records excluded (latest was from ${checkoutLabel(from)})`) : tagged(base, from);
+  }
+
   const mine = rows.filter(r => rowCheckout(r.file_coverage) === here);
   const row = mine.find(worked) ?? mine[0];
-  if (row) {
-    const blockers = row.issues && row.issues.trim() !== '' && parse<unknown>(row.issues, undefined) === undefined ? row.issues : null;
-    return { text: row.last_work, blockers, meta: `${when(row.timestamp)} · this checkout (${checkoutLabel(here)})`,
-      via: viaWithBasis(row.summary_source, row.summary_basis), src: `sessions:${row.id}`, at: row.timestamp };
-  }
+  if (row) return pick(row, `this checkout (${checkoutLabel(here)})`);
 
   // 같은 체크아웃 기록 없음 → 기존 선택 + 어디서 온 것인지 꼬리표
   const base = selectState(db, project, thisOrigin);
   if (!base || base.src === 'none') return base;
-  let from: string | null | undefined;
+  return tagged(base, stateCheckout(db, project, base));
+}
+
+/** L-76: selectState 가 고른 State 가 어느 체크아웃 행에서 왔나(rowCheckout 과 같은 값 규칙) */
+function stateCheckout(db: Database.Database, project: string, base: PickedState): string | null | undefined {
   if (base.src?.startsWith('sessions:')) {
     const r = db.prepare('SELECT file_coverage FROM sessions WHERE id = ?').get(Number(base.src.slice(9))) as { file_coverage: string | null } | undefined;
-    from = rowCheckout(r?.file_coverage);
-  } else {
-    const r = db.prepare('SELECT file_coverage FROM sessions WHERE project = ? AND last_work = ? ORDER BY timestamp DESC, id DESC LIMIT 1')
-      .get(project, base.text) as { file_coverage: string | null } | undefined;
-    from = rowCheckout(r?.file_coverage);
+    return rowCheckout(r?.file_coverage);
   }
-  const tag = `⚠ not from this checkout (${checkoutLabel(here)}) — written in ${checkoutLabel(from)}; not this worktree's last state`;
-  return { ...base, meta: base.meta ? `${base.meta} · ${tag}` : tag };
+  const r = db.prepare('SELECT file_coverage FROM sessions WHERE project = ? AND last_work = ? ORDER BY timestamp DESC, id DESC LIMIT 1')
+    .get(project, base.text) as { file_coverage: string | null } | undefined;
+  return rowCheckout(r?.file_coverage);
 }
 
 // 2.8 (PB170-100 N3): 카드 조각의 원천 식별 — 원천마다 경로@sha1(못 읽었으면 결과)
@@ -585,8 +605,11 @@ function renderFileEvidence(row: {
         // P1-3 (2026-08-10): 60자는 문장 중간을 잘라 요약이 무의미했다(실측 최근30일 326/376 절단, AVG 121.9자).
         // 140자로 확대 — 예산 초과 시 이 블록은 통째로 skip되는 구조라 오버플로 위험 없음.
         const work = session.last_work.length > 140 ? session.last_work.slice(0, 140) + '...' : session.last_work;
+        // L-76 후속: 본체 cwd 는 순서를 바꾸지 않고 워크트리에서 적힌 행에만 꼬리표(모름 출처는 그대로)
+        const rowCo = hasEvidence ? rowCheckout(session.file_coverage) : undefined;
+        const otherCheckout = byCheckout ? rowCo !== here : here === null && typeof rowCo === 'string';
         const tag = (markUnknown && session.run_origin !== 'loop' ? ' [origin unknown]' : '')
-          + (byCheckout && rowCheckout(session.file_coverage) !== here ? ` [other checkout: ${checkoutLabel(rowCheckout(session.file_coverage))}]` : '');
+          + (otherCheckout ? ` [other checkout: ${checkoutLabel(rowCo)}]` : '');
         // 2.7.3 (PB165-200): 그 행의 생성 출처 — 칸이 없는 옛 DB·NULL 은 via unknown
         sessionLines.push(`- [${session.timestamp?.slice(0, 10) || '?'}]${tag} ${work} _(${viaWithBasis(session.summary_source, session.summary_basis)})_`);
 

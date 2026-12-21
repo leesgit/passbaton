@@ -2,7 +2,8 @@
 //
 // 계약: ① Stop 행의 file_coverage.checkout = 워크트리 폴더 이름 · 본체면 null
 //       ② 워크트리 cwd 의 State·Recent 는 같은 체크아웃 행을 먼저 · 다른 체크아웃 것은 꼬리표
-//       ③ 본체 cwd 는 기존 동작 그대로(꼬리표·재정렬 없음)
+//       ③ 본체 cwd 는 재정렬 없음 · Recent 의 워크트리 행에만 꼬리표
+//       ④ (후속) 본체 cwd State 가 워크트리 행에서 왔으면 → 워크트리 뺀 최신 적격 행, 없으면 꼬리표
 // HOME 격리(L-53): 시험 프로세스가 진짜 프로필의 DB 로 새지 않게 HOME·USERPROFILE 을 임시 폴더로.
 
 import { describe, it, expect, afterEach } from 'vitest';
@@ -135,7 +136,7 @@ describe.skipIf(!built)('L-76 State·Recent 체크아웃 소속', () => {
     expect(s).toContain('⚠ not from this checkout (worktree T1) — written in main checkout');
   });
 
-  it('③ 본체 cwd: 동작 불변 — active_context 그대로 · 꼬리표·재정렬 없음', () => {
+  it('③ 본체 cwd + 최신이 본체 행: State 불변 · Recent 재정렬 없음 · 워크트리 행에만 꼬리표', () => {
     const { ws, proj, home, dbPath } = workspace();
     seed(dbPath, ROWS, MAIN);
     const out = start(ws, home, proj);
@@ -144,6 +145,38 @@ describe.skipIf(!built)('L-76 State·Recent 체크아웃 소속', () => {
     expect(s).not.toMatch(/checkout/);
     const r = recentLines(out);
     expect(r[0]).toContain(MAIN);
-    expect(r.join('\n')).not.toContain('[other checkout');
+    expect(r[0]).not.toContain('[other checkout');
+    expect(r[1]).toContain('[other checkout: worktree T2]');
+    expect(r[2]).toContain('[other checkout: worktree T1]');
+  });
+
+  it('④ 본체 cwd + 최신이 워크트리 행(L-76 후속): State = 본체 행 · 워크트리 기록 제외 표시', () => {
+    const { ws, proj, home, dbPath } = workspace();
+    const rows: Row[] = [
+      { work: MAIN, at: '2026-12-22 01:00:00', checkout: null },
+      { work: MINE, at: '2026-12-22 03:00:00', checkout: 'T1' },
+    ];
+    seed(dbPath, rows, MINE);
+    const s = stateLine(start(ws, home, proj));
+    expect(s).toContain(MAIN);
+    expect(s).not.toContain(MINE);
+    expect(s).toContain('main checkout · newer worktree records excluded (latest was from worktree T1)');
+  });
+
+  it('④ 본체 cwd 에 워크트리 행뿐이면: 기존 선택 + 「다른 체크아웃」 꼬리표', () => {
+    const { ws, proj, home, dbPath } = workspace();
+    seed(dbPath, [{ work: MINE, at: '2026-12-22 03:00:00', checkout: 'T1' }], MINE);
+    const s = stateLine(start(ws, home, proj));
+    expect(s).toContain(MINE);
+    expect(s).toContain('⚠ not from this checkout (main checkout) — written in worktree T1');
+  });
+
+  it('④ 본체 cwd + 최신이 체크아웃 모름(옛 행): 그대로 둔다', () => {
+    const { ws, proj, home, dbPath } = workspace();
+    const old = '체크아웃 칸 없는 옛 행 — 빌드 스크립트를 정리했습니다';
+    seed(dbPath, [{ work: MAIN, at: '2026-12-22 01:00:00', checkout: null }, { work: old, at: '2026-12-22 03:00:00', checkout: undefined }], old);
+    const s = stateLine(start(ws, home, proj));
+    expect(s).toContain(old);
+    expect(s).not.toMatch(/checkout/);
   });
 });
