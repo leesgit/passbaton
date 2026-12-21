@@ -1,0 +1,106 @@
+// T261222-82718c — 형제 워크트리 자동 작업: 카드 files 줄에 남의 작업 경로(.ops-wt/<작업 ID>)가 표시 없이 실렸다
+//
+// 계약: ① 워크트리 T1 cwd 카드의 files 루트 줄이 다른 워크트리(T2)면 「other worktree T2」 표시 · 자기 루트는 표시 없음
+//       ② 체크아웃 칸이 없는 행(옛 훅·MCP)도 파일 루트가 모두 .ops-wt/T2 면 Recent 에 [other checkout: worktree T2]
+//       ③ 명시된 체크아웃 값은 루트 추정보다 앞선다
+// HOME 격리(L-53).
+
+import { describe, it, expect, afterEach } from 'vitest';
+import { spawnSync } from 'child_process';
+import Database from 'better-sqlite3';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { fileURLToPath } from 'url';
+import { migrateSchema } from '../src/db/migrate.js';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const SESSION_START = path.resolve(here, '../dist/hooks/session-start.js');
+const built = fs.existsSync(SESSION_START);
+if (process.env.CI && !built) throw new Error('dist/ missing — run `npm run build` before the e2e tests');
+
+const roots: string[] = [];
+afterEach(() => {
+  while (roots.length) {
+    try { fs.rmSync(roots.pop()!, { recursive: true, force: true }); } catch { /* noop */ }
+  }
+});
+
+/** ws/apps/game = 본체 · ws/apps/game/.ops-wt/T1·T2 = 형제 워크트리 */
+function workspace() {
+  const ws = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'pb-sib-')));
+  roots.push(ws);
+  const proj = path.join(ws, 'apps', 'game');
+  const wts: Record<string, string> = {};
+  for (const name of ['T1', 'T2']) {
+    fs.mkdirSync(path.join(proj, '.git', 'worktrees', name), { recursive: true });
+    const wt = path.join(proj, '.ops-wt', name);
+    fs.mkdirSync(wt, { recursive: true });
+    fs.writeFileSync(path.join(wt, '.git'), `gitdir: ${path.join(proj, '.git', 'worktrees', name)}\n`);
+    wts[name] = wt;
+  }
+  fs.mkdirSync(path.join(ws, '.claude'), { recursive: true });
+  const home = path.join(ws, 'home');
+  fs.mkdirSync(home);
+  return { ws, wts, home, dbPath: path.join(ws, '.claude', 'sessions.db') };
+}
+
+function seed(dbPath: string, rows: Array<{ work: string; at: string; checkout?: string | null; root: string }>) {
+  const db = new Database(dbPath);
+  migrateSchema(db);
+  const ins = db.prepare(`INSERT INTO sessions (project, last_work, timestamp, run_origin, file_coverage, workspace_writes, modified_files)
+    VALUES ('game', ?, ?, 'task', ?, ?, '[]')`);
+  for (const r of rows) {
+    const cov = r.checkout === undefined ? { source: 'turn_scoped' } : { source: 'turn_scoped', checkout: r.checkout };
+    ins.run(r.work, r.at, JSON.stringify(cov), JSON.stringify([{ root: r.root, written: [path.join(r.root, 'src', 'a.ts')] }]));
+  }
+  db.close();
+}
+
+function start(ws: string, home: string, cwd: string): string {
+  const env: NodeJS.ProcessEnv = { ...process.env, WORKSPACE_ROOT: ws, HOME: home, USERPROFILE: home, PASSBATON_ROLE: 'task' };
+  const r = spawnSync('node', [SESSION_START], { input: JSON.stringify({ cwd, session_id: 'S', source: 'startup' }), encoding: 'utf-8', env });
+  expect(r.status, `session-start exit (stderr: ${r.stderr?.slice(0, 300)})`).toBe(0);
+  return r.stdout;
+}
+const recent = (out: string) => {
+  const ls = out.split(/\r?\n/);
+  const i = ls.findIndex(l => l.includes('## Recent Sessions'));
+  return i < 0 ? [] : ls.slice(i + 1);
+};
+
+const OTHER = '다른 작업 T2 — 로그 회전 설정을 바꿨습니다';
+const MINE = '이번 작업 T1 — 지도 캐시 조건을 정리했습니다';
+
+describe.skipIf(!built)('T261222-82718c 형제 워크트리 files·Recent 표시', () => {
+  it('① 최신 행이 다른 워크트리(T2)면: files 루트 줄에 other worktree 표시 · Recent 꼬리표', () => {
+    const { ws, wts, home, dbPath } = workspace();
+    seed(dbPath, [{ work: OTHER, at: '2026-12-22 02:00:00', checkout: 'T2', root: wts.T2 }]);
+    const lines = recent(start(ws, home, wts.T1));
+    const rootLine = lines.find(l => l.trim().startsWith(wts.T2));
+    expect(rootLine).toContain('⚠ other worktree T2');
+    expect(lines.find(l => l.includes(OTHER))).toContain('[other checkout: worktree T2]');
+  });
+
+  it('② 체크아웃 칸 없는 행도 루트가 .ops-wt/T2 면 [other checkout: worktree T2] · 자기 행이 먼저', () => {
+    const { ws, wts, home, dbPath } = workspace();
+    seed(dbPath, [
+      { work: MINE, at: '2026-12-22 01:00:00', root: wts.T1 },
+      { work: OTHER, at: '2026-12-22 02:00:00', root: wts.T2 },
+    ]);
+    const lines = recent(start(ws, home, wts.T1)).filter(l => l.startsWith('- ['));
+    expect(lines[0]).toContain(MINE);
+    expect(lines[0]).not.toContain('[other checkout');
+    expect(lines[1]).toContain(OTHER);
+    expect(lines[1]).toContain('[other checkout: worktree T2]');
+  });
+
+  it('③ 자기 워크트리 루트는 표시 없음', () => {
+    const { ws, wts, home, dbPath } = workspace();
+    seed(dbPath, [{ work: MINE, at: '2026-12-22 02:00:00', checkout: 'T1', root: wts.T1 }]);
+    const out = recent(start(ws, home, wts.T1)).join('\n');
+    expect(out).toContain(MINE);
+    expect(out).not.toContain('other worktree');
+    expect(out).not.toContain('[other checkout');
+  });
+});

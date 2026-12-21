@@ -214,6 +214,40 @@ function rowCheckout(fileCoverage: string | null | undefined): string | null | u
 const checkoutLabel = (c: string | null | undefined) => (c === undefined ? 'checkout unknown' : c === null ? 'main checkout' : `worktree ${c}`);
 
 /**
+ * T261222-82718c: 파일 루트 경로로 본 워크트리 이름 — `…/.ops-wt/<작업 ID>` 면 그 이름(ops-hub 는 작업 ID 로 워크트리를 만든다 ·
+ * 작업 뒤 워크트리가 지워져도 경로만으로 읽는다). 그 밖엔 디렉터리가 있으면 checkoutId 로. 본체·모름 = undefined(본체라고 단정하지 않는다).
+ */
+function rootCheckout(root: string): string | undefined {
+  const segs = root.split(/[\\/]+/);
+  const i = segs.findIndex(s => s.toLowerCase() === '.ops-wt');
+  if (i >= 0 && segs[i + 1]) return segs[i + 1];
+  try {
+    const c = fs.existsSync(root) ? checkoutId(root) : null;
+    return typeof c === 'string' ? c : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * T261222-82718c: rowCheckout 이 모름(undefined · 칸 없는 행)일 때 그 행의 파일 루트가 **모두 같은 워크트리**면 그 이름으로 본다.
+ * 명시된 값(문자열·null)은 그대로 — 명시가 추정보다 앞선다.
+ */
+function rowCheckoutWithRoots(fileCoverage: string | null | undefined, workspaceWrites: string | null | undefined): string | null | undefined {
+  const c = rowCheckout(fileCoverage);
+  if (c !== undefined || !workspaceWrites) return c;
+  try {
+    const groups: unknown = JSON.parse(workspaceWrites);
+    if (!Array.isArray(groups) || groups.length === 0) return undefined;
+    const names = groups.map(g => (g && typeof g === 'object' && 'root' in g && typeof g.root === 'string' ? rootCheckout(g.root) : undefined));
+    const first = names[0];
+    return typeof first === 'string' && names.every(n => n === first) ? first : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * L-76: 워크트리 cwd 의 State — **같은 체크아웃**에서 적힌 최신 적격 행을 먼저 쓴다. 없으면 기존 selectState 결과에
  * 「다른 체크아웃」 꼬리표를 붙인다(지우지 않는다 · 마지막 상태로 읽히지 않게만).
  * here 가 null(본체 cwd)이면 selectState 결과를 쓰되, 그것이 워크트리 행에서 왔으면 워크트리 행을 뺀 최신 적격 행으로
@@ -462,7 +496,7 @@ function renderFileEvidence(row: {
   modified_files?: string | null;
   workspace_writes?: string | null;
   file_coverage?: string | null;
-}, maxPaths: number): string[] {
+}, maxPaths: number, here?: string | null): string[] {
   const parse = <T>(raw: string | null | undefined, fallback: T): T => {
     if (!raw) return fallback;
     try { return JSON.parse(raw) as T; } catch { return fallback; }
@@ -549,7 +583,10 @@ function renderFileEvidence(row: {
   for (const e of shown) {
     if (e.root !== currentRoot) {
       currentRoot = e.root;
-      if (e.root) out.push(`  ${e.root}:`);
+      // T261222-82718c: 다른 워크트리(작업 ID)의 루트면 루트 줄에 표시 — 남의 작업 경로가 이번 작업 파일처럼 읽혔다
+      const rc = here === undefined || !e.root ? undefined : rootCheckout(e.root);
+      const otherWt = typeof rc === 'string' && rc !== here ? ` (⚠ other worktree ${rc} — not this checkout's files)` : '';
+      if (e.root) out.push(`  ${e.root}:${otherWt}`);
     }
     const rel = e.root && key(e.p).startsWith(key(e.root) + '/') ? e.p.slice(e.root.length + 1) : e.p;
     out.push(`    ${rel} [${e.mark}]`);
@@ -601,7 +638,8 @@ function renderFileEvidence(row: {
       run_origin?: string | null; summary_source?: string | null; summary_basis?: string | null;
     }>;
     const recentSessions = byCheckout
-      ? [...recentRows.filter(r => rowCheckout(r.file_coverage) === here), ...recentRows.filter(r => rowCheckout(r.file_coverage) !== here)].slice(0, 3)
+      ? [...recentRows.filter(r => rowCheckoutWithRoots(r.file_coverage, r.workspace_writes) === here),
+        ...recentRows.filter(r => rowCheckoutWithRoots(r.file_coverage, r.workspace_writes) !== here)].slice(0, 3)
       : recentRows;
 
     // 2.7.3 (PB154-C): loop 최소 카드면 Recent Sessions 를 싣지 않는다(행은 그대로 · 노출만)
@@ -621,7 +659,8 @@ function renderFileEvidence(row: {
         // 140자로 확대 — 예산 초과 시 이 블록은 통째로 skip되는 구조라 오버플로 위험 없음.
         const work = session.last_work.length > 140 ? session.last_work.slice(0, 140) + '...' : session.last_work;
         // L-76 후속: 본체 cwd 는 순서를 바꾸지 않고 워크트리에서 적힌 행에만 꼬리표(모름 출처는 그대로)
-        const rowCo = hasEvidence ? rowCheckout(session.file_coverage) : undefined;
+        // T261222-82718c: 체크아웃 칸이 없는 행은 파일 루트(.ops-wt/<작업 ID>)로 보충
+        const rowCo = hasEvidence ? rowCheckoutWithRoots(session.file_coverage, session.workspace_writes) : undefined;
         const otherCheckout = byCheckout ? rowCo !== here : here === null && typeof rowCo === 'string';
         const tag = (markUnknown && session.run_origin !== 'loop' ? (session.run_origin === 'task' ? ' [origin task]' : ' [origin unknown]') : '')
           + (otherCheckout ? ` [other checkout: ${checkoutLabel(rowCo)}]` : '');
@@ -637,7 +676,7 @@ function renderFileEvidence(row: {
               ? session.user_intent.slice(0, 120) + '...' : session.user_intent;
             sessionLines.push(`  intent: ${intent}`);
           }
-          sessionLines.push(...renderFileEvidence(session, 12));
+          sessionLines.push(...renderFileEvidence(session, 12, here));
         }
 
         if (session.issues) {
