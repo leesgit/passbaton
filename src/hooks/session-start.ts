@@ -17,7 +17,7 @@ import { InjectLedger, sha12 } from '../utils/inject-ledger.js';
 import { traceResumeEvent } from '../utils/resume-event.js';
 import { readTailLines, matchCompaction } from '../utils/compact-id.js';
 import { handoverBeforeBoundary } from '../utils/handover.js';
-import { readRunOrigin, isHeadless } from '../utils/run-origin.js';
+import { readRunOrigin, isHeadless, type RunOrigin } from '../utils/run-origin.js';
 import { viaWithBasis } from '../utils/summary-source.js';
 import { readRoutingDeclaration, releaseCommand, routedBlock, currentRoute, routeClearedBlock, isWorkspaceRootCwd, routeRowId, recordAttribution } from '../utils/routing.js';
 import { staleAge } from '../utils/db-age.js';
@@ -136,7 +136,7 @@ const CARD_CHARS = clampCardChars(process.env.PASSBATON_CARD_CHARS, 3200);
 // src: 2.8 (PB170-100 N3) 주입 원장의 원천 식별 — active_context · sessions:<id> · none (출력에는 쓰지 않는다)
 // at: L-74 — 고른 기록의 DB 시각(낡음 경고용 · 출력 글은 meta 가 따로 낸다)
 type PickedState = { text: string; blockers: string | null; meta: string | null; via: string | null; src?: string; at?: string | null };
-function selectState(db: Database.Database, project: string, thisOrigin: 'loop' | 'unknown'): PickedState | null {
+function selectState(db: Database.Database, project: string, thisOrigin: RunOrigin): PickedState | null {
   const activeCols = new Set((db.prepare('PRAGMA table_info(active_context)').all() as Array<{ name: string }>).map(c => c.name));
   const active = db.prepare(`SELECT current_state, blockers, updated_at${activeCols.has('state_source') ? ', state_source' : ''}${activeCols.has('state_basis') ? ', state_basis' : ''} FROM active_context WHERE project = ?`).get(project) as
     { current_state: string | null; blockers: string | null; updated_at: string | null; state_source?: string | null; state_basis?: string | null } | undefined;
@@ -219,7 +219,7 @@ const checkoutLabel = (c: string | null | undefined) => (c === undefined ? 'chec
  * here 가 null(본체 cwd)이면 selectState 결과를 쓰되, 그것이 워크트리 행에서 왔으면 워크트리 행을 뺀 최신 적격 행으로
  * 바꾸거나(없으면) 출처 꼬리표를 붙인다(L-76 후속 · 본체 세션이 .ops-wt 작업을 자기 마지막 상태로 읽던 문제).
  */
-function selectStateForCheckout(db: Database.Database, project: string, thisOrigin: 'loop' | 'unknown', here: string | null): PickedState | null {
+function selectStateForCheckout(db: Database.Database, project: string, thisOrigin: RunOrigin, here: string | null): PickedState | null {
   const cols = new Set((db.prepare('PRAGMA table_info(sessions)').all() as Array<{ name: string }>).map(c => c.name));
   if (!cols.has('file_coverage')) return selectState(db, project, thisOrigin);
   const hasOrigin = cols.has('run_origin');
@@ -414,12 +414,15 @@ function loadContext(dbPath: string, project: string, source?: string, projectPa
     // 2.7.3 (reply-156 PB156-100): 대화 카드(현재 출처 ≠ loop)는 확인된 loop 기록을 State 로 쓰지 않는다 — selectState 참고.
     // L-76: 워크트리 cwd 면 같은 체크아웃의 기록을 먼저 · 본체 cwd(here=null)는 기존 그대로
     const here = checkoutId(hookCwd || process.cwd());
-    const picked = selectStateForCheckout(db, readProject, readRunOrigin(), here);
+    const stateOrigin = readRunOrigin();
+    const picked = selectStateForCheckout(db, readProject, stateOrigin, here);
     if (picked) {
       // 카드가 있으면 State 는 「마지막으로 기록된 것」일 뿐이다 — 정본은 카드 쪽이다.
       // 컴팩션 직후라도 이 값은 마지막 Stop 이 적은 것이지 컴팩션이 만든 것이 아니다(2.6.1).
       // L-76 확장: 헤드리스(자동) 실행은 워크트리·본체 어디서든 이 값이 **다른 실행의 기록**이다 — 정본은 작업 프롬프트
-      const stateLabel = isHeadless() ? '📍 **Record from another run** (headless/automated session — not this run\'s state; this run\'s task prompt is the source of truth)'
+      // ops-next (T261222-2d4fe2): PASSBATON_ROLE=task(서로 독립된 자동 작업)면 다른 작업의 기록이라고 가장 먼저 적는다
+      const stateLabel = stateOrigin === 'task' ? '📍 **Last state of another task (not this one)** (independent automated task — this task\'s prompt is the source of truth)'
+        : isHeadless() ? '📍 **Record from another run** (headless/automated session — not this run\'s state; this run\'s task prompt is the source of truth)'
         : card?.anyRead ? '📍 **Last recorded state** (DB · may be stale — the resume card above wins)'
         : source === 'compact' ? '📍 **Last recorded state** (DB · from the last Stop, not from this compaction)'
         : '📍 **State**';
@@ -606,7 +609,9 @@ function renderFileEvidence(row: {
       // L-74: 라우팅된 프로젝트를 읽었으면 그렇다고 · 가장 최근 행이 24 시간 넘게 낡았으면 그렇다고 — 머리 바로 아래 들여쓴 한 줄.
       //   ⛔ 머리 줄 `## Recent Sessions` 자체는 바꾸지 않는다(그 줄로 절을 찾는 소비자·시험이 있다).
       const recentAge = staleAge(recentSessions[0].timestamp, Date.now());
-      const recentNotes = [readProject !== project ? `routed project ${readProject}` : null, recentAge ? `⚠ newest record is ${recentAge}` : null].filter(Boolean);
+      // ops-next (T261222-2d4fe2): task 출처면 머리 아래 같은 표시 — 이 목록은 다른 작업들의 기록이다
+      const recentNotes = [thisOrigin === 'task' ? 'records of other tasks (not this one)' : null,
+        readProject !== project ? `routed project ${readProject}` : null, recentAge ? `⚠ newest record is ${recentAge}` : null].filter(Boolean);
       const sessionLines: string[] = ['## Recent Sessions', ...(recentNotes.length ? [`  _(${recentNotes.join(' · ')})_`] : [])];
       for (const [i, session] of recentSessions.entries()) {
         // P1-3 (2026-08-10): 60자는 문장 중간을 잘라 요약이 무의미했다(실측 최근30일 326/376 절단, AVG 121.9자).
@@ -615,7 +620,7 @@ function renderFileEvidence(row: {
         // L-76 후속: 본체 cwd 는 순서를 바꾸지 않고 워크트리에서 적힌 행에만 꼬리표(모름 출처는 그대로)
         const rowCo = hasEvidence ? rowCheckout(session.file_coverage) : undefined;
         const otherCheckout = byCheckout ? rowCo !== here : here === null && typeof rowCo === 'string';
-        const tag = (markUnknown && session.run_origin !== 'loop' ? ' [origin unknown]' : '')
+        const tag = (markUnknown && session.run_origin !== 'loop' ? (session.run_origin === 'task' ? ' [origin task]' : ' [origin unknown]') : '')
           + (otherCheckout ? ` [other checkout: ${checkoutLabel(rowCo)}]` : '');
         // 2.7.3 (PB165-200): 그 행의 생성 출처 — 칸이 없는 옛 DB·NULL 은 via unknown
         sessionLines.push(`- [${session.timestamp?.slice(0, 10) || '?'}]${tag} ${work} _(${viaWithBasis(session.summary_source, session.summary_basis)})_`);

@@ -13,6 +13,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
 import { readRunOrigin, originOf } from '../src/utils/run-origin.js';
+import { migrateSchema } from '../src/db/migrate.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const SESSION_START = path.resolve(here, '../dist/hooks/session-start.js');
@@ -76,6 +77,55 @@ describe('readRunOrigin — 명시된 loop 만', () => {
   it('DB 칸: loop 만 loop · NULL·모르는 값 = unknown (「대화」 값은 없다)', () => {
     expect(originOf('loop')).toBe('loop');
     for (const v of [null, undefined, 'unknown', 'chat', 'LOOP', 1]) expect(originOf(v)).toBe('unknown');
+  });
+});
+
+describe('ops-next PASSBATON_ROLE=task — 독립 자동 작업 (T261222-2d4fe2)', () => {
+  it('readRunOrigin: task(공백 허용)만 task · 대소문자 엄격', () => {
+    expect(readRunOrigin({ PASSBATON_ROLE: 'task' })).toBe('task');
+    expect(readRunOrigin({ PASSBATON_ROLE: ' task\n' })).toBe('task');
+    for (const v of ['Task', 'TASK', 'tasks']) expect(readRunOrigin({ PASSBATON_ROLE: v }), v).toBe('unknown');
+    // 명시된 task 는 헤드리스 opt-in 이 loop 로 덮지 않는다
+    expect(readRunOrigin({ PASSBATON_ROLE: 'task', CLAUDE_CODE_ENTRYPOINT: 'sdk-cli', PASSBATON_HEADLESS_AS_LOOP: '1' })).toBe('task');
+    expect(originOf('task')).toBe('task');
+  });
+
+  /** 다른 작업의 기록 하나(sessions + active_context)를 심고, 출처만 바꿔 SessionStart 카드를 읽는다 */
+  const cardFor = (role: string | undefined) => {
+    const { ws, proj, dbPath } = workspace();
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    const home = path.join(ws, 'home');   // L-53: 진짜 프로필로 새지 않게
+    fs.mkdirSync(home);
+    const work = '다른 작업 — 결제 화면 문구를 정리했습니다';
+    {
+      const db = new Database(dbPath);
+      migrateSchema(db);
+      db.prepare("INSERT INTO sessions (project, last_work, timestamp, run_origin) VALUES ('game', ?, '2026-12-22 03:00:00', 'task')").run(work);
+      db.prepare("INSERT INTO active_context (project, current_state, updated_at) VALUES ('game', ?, '2026-12-22 03:00:00')").run(work);
+      db.close();
+    }
+    const env: NodeJS.ProcessEnv = { ...process.env, WORKSPACE_ROOT: ws, HOME: home, USERPROFILE: home };
+    for (const k of ['PASSBATON_ROLE', 'PASSBATON_HEADLESS', 'PASSBATON_HEADLESS_AS_LOOP', 'CLAUDE_CODE_ENTRYPOINT']) delete env[k];
+    if (role !== undefined) env.PASSBATON_ROLE = role;
+    const r = spawnSync('node', [SESSION_START], { input: JSON.stringify({ cwd: proj, session_id: 'N', source: 'startup' }), encoding: 'utf-8', env });
+    expect(r.status, `session-start exit (stderr: ${r.stderr?.slice(0, 300)})`).toBe(0);
+    return r.stdout;
+  };
+
+  it.skipIf(!built)('task → State 라벨 「another task」 · Recent 머리 아래 같은 표시', () => {
+    const out = cardFor('task');
+    expect(out).toContain('📍 **Last state of another task (not this one)**');
+    expect(out).not.toContain('📍 **State**');
+    expect(out).toMatch(/## Recent Sessions\n {2}_\(records of other tasks \(not this one\)/);
+  });
+
+  it.skipIf(!built)('loop · unknown → task 표시 없음', () => {
+    for (const role of ['loop', undefined]) {
+      const out = cardFor(role);
+      expect(out, String(role)).toContain('📍 **');
+      expect(out, String(role)).not.toContain('another task');
+      expect(out, String(role)).not.toContain('records of other tasks');
+    }
   });
 });
 

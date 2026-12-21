@@ -4,13 +4,15 @@
  * 랄프 같은 자동 루프는 `PASSBATON_ROLE=loop` 를 내보내고, 훅은 상속된 환경에서 그것을 읽는다.
  *
  * ⛔ 계약:
- *   - 명시된 값만 믿는다. 의미 있는 값은 `loop` 하나뿐이다.
+ *   - 명시된 값만 믿는다. 의미 있는 값은 `loop` · `task` 둘뿐이다.
  *   - 미설정·빈 값·그 밖의 값(`Loop` · `chat` · `1` …) = `unknown`.
  *   - `loop` 가 아니라는 이유로 「대화 세션」 이라고 단정하지 않는다 — 그래서 `chat` 같은 값을 만들지 않는다.
  *   - DB 의 옛 행(칸이 NULL)도 `unknown` 이다. 프롬프트 문구로 과거 행을 재분류하지 않는다.
+ *   - ops-next (T261222-2d4fe2): `task` = 서로 독립된 자동 작업(ops-hub 등). loop 처럼 State 를 이어 쓰지 않고,
+ *     카드의 State·Recent 를 「다른 작업의 기록」 으로 표시한다. 그 밖의 필터·숨김은 unknown 과 같다. 대소문자 엄격.
  */
 
-export type RunOrigin = 'loop' | 'unknown';
+export type RunOrigin = 'loop' | 'task' | 'unknown';
 
 export const ORIGIN_ENV = 'PASSBATON_ROLE';
 
@@ -26,6 +28,7 @@ export const HEADLESS_AS_LOOP_ENV = 'PASSBATON_HEADLESS_AS_LOOP';
 export function readRunOrigin(env: NodeJS.ProcessEnv = process.env): RunOrigin {
   const v = env[ORIGIN_ENV];
   if (typeof v === 'string' && v.trim() === 'loop') return 'loop';
+  if (typeof v === 'string' && v.trim() === 'task') return 'task';
   const unset = v === undefined || v.trim() === '';
   const optIn = env[HEADLESS_AS_LOOP_ENV]?.trim() === '1';
   return unset && optIn && isHeadless(env) ? 'loop' : 'unknown';
@@ -50,5 +53,5 @@ export function isHeadless(env: NodeJS.ProcessEnv = process.env): boolean {
 
 /** DB 칸 값을 출처로. NULL·모르는 값 = unknown. */
 export function originOf(raw: unknown): RunOrigin {
-  return raw === 'loop' ? 'loop' : 'unknown';
+  return raw === 'loop' ? 'loop' : raw === 'task' ? 'task' : 'unknown';
 }
