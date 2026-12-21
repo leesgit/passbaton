@@ -503,6 +503,23 @@ describe.skipIf(!built)('UserPromptSubmit — 기계 턴에서는 지시문을 �
     expect(out).toContain('- 🔴 게임 코어에는 float 을 쓰지 말 것 _(recorded 2026-11-03 (DB time))_');
     expect(out).toContain('- 📎 반드시 pnpm 으로 _(recorded 2026-12-20 (DB time))_');
   });
+
+  it('T261222-2ad9ca: 24 시간 넘게 낡은 지시에는 낡음 표시 · 새 지시에는 없음 · 개수·순서 그대로', () => {
+    const { ws, proj, dbPath } = monorepo('game');
+    const db = new Database(dbPath);
+    const dir = db.prepare("INSERT INTO user_directives (project, directive, priority, context, created_at) VALUES ('game', ?, ?, ?, ?)");
+    const iso = (msAgo: number) => new Date(Date.now() - msAgo).toISOString().slice(0, 19).replace('T', ' ');
+    dir.run('반드시 31게임 묶음을 배포할 것', 'high', '반드시 31게임 묶음을 배포할 것', iso(10 * 86_400_000));
+    dir.run('절대 main 에 직접 푸시하지 마', 'high', '절대 main 에 직접 푸시하지 마', iso(3_600_000));
+    dir.run('반드시 pnpm 으로', 'normal', '반드시 pnpm 으로', iso(5 * 86_400_000));
+    db.close();
+    const out = sessionStart(proj, ws);
+    const lines = out.split('\n').filter(l => /^- (🔴|📎) /.test(l));
+    expect(lines.length).toBe(3);
+    expect(lines[0]).toMatch(/^- 🔴 절대 main 에 직접 푸시하지 마 _\(recorded \d{4}-\d{2}-\d{2} \(DB time\)\)_$/);
+    expect(lines[1]).toMatch(/^- 🔴 반드시 31게임 묶음을 배포할 것 _\(recorded \d{4}-\d{2}-\d{2} \(DB time\)\)_ ⚠ \*\*10\.0 days old\*\* — may be a finished one-off request/);
+    expect(lines[2]).toMatch(/^- 📎 반드시 pnpm 으로 _\(recorded .*\)_ ⚠ \*\*5\.0 days old\*\*/);
+  });
 });
 
 describe.skipIf(!built)('MCP 읽기 전용 모드 (PASSBATON_READONLY)', () => {

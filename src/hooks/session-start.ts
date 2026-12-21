@@ -672,7 +672,14 @@ function renderFileEvidence(row: {
 
       if (directives.length > 0) {
         // L-77: 날짜 없는 옛 지시가 자동·신규 세션에서 「지금 지시」 로 읽혔다 — DB 기록일(마지막으로 다시 말한 날)을 붙인다.
-        const recorded = (d: { created_at: string | null }) => ` _(recorded ${d.created_at?.slice(0, 10) || '?'} (DB time))_`;
+        // T261222-2ad9ca: 날짜만으로는 끝난 한 번짜리 요청(「…배포해줘」)이 🔴 상시 지시처럼 읽혔다 — 24 시간 넘게 낡았으면 글로 적는다.
+        //   날짜 꼬리 모양은 그대로 두고 뒤에 덧붙인다. 「끝났다」 고 단정하지 않는다(db-age 계약).
+        const nowMs = Date.now();
+        const recorded = (d: { created_at: string | null }) => {
+          const age = staleAge(d.created_at, nowMs);
+          return ` _(recorded ${d.created_at?.slice(0, 10) || '?'} (DB time))_`
+            + (age ? ` ⚠ **${age}** — may be a finished one-off request; confirm it still applies before acting` : '');
+        };
         const directiveLines = ['## Directives'];
         for (const d of directives) {
           const icon = d.priority === 'high' ? '🔴' : '📎';
