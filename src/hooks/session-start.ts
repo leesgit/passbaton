@@ -652,7 +652,11 @@ function renderFileEvidence(row: {
     }
 
     // [Priority 3] 사용자 지시사항 (가장 중요 - 예산 부족해도 high priority는 포함)
-    try {
+    // T261222-062093: 헤드리스(자동) 실행에는 넣지 않는다 — 사람 대화에서 저장된 🔴 지시(외부 배포 등)가
+    // 자동 작업에 「지금 지시」 로 주입됐다. 그런 실행의 정본은 작업 프롬프트다.
+    if (isHeadless()) {
+      led.omit('directives', 'headless-run');
+    } else try {
       const directives = (db.prepare(`
         SELECT directive, priority, context, created_at FROM user_directives
         WHERE project = ?
