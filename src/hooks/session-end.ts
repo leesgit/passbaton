@@ -378,7 +378,10 @@ async function parseTranscriptSinglePass(transcriptPath: string): Promise<Transc
 
   // error-fix 추출용
   const recentEntries: Array<{ role: string; text: string }> = [];
-  const commitSet = new Set<string>();
+  // L-76: 커밋은 **이번 턴**(마지막 실제 사람 발화 이후)의 것만 모은다. 옛 Set 은 트랜스크립트 전체에서
+  //   넣은 순서대로 slice(0,5) 해서, 긴 세션은 세션 첫 커밋이 며칠간 State·Recent 에 굳었다
+  //   (12-19~12-21 표본: 13 개 카드가 모두 12-19 커밋). 사람 발화를 만나면 비우고, 고를 때 최신 순.
+  let turnCommits: string[] = [];
   const decisionSet = new Set<string>();
 
   try {
@@ -428,7 +431,7 @@ async function parseTranscriptSinglePass(transcriptPath: string): Promise<Transc
               if (match?.[1]) {
                 const msg = match[1].trim().split('\n')[0];
                 if (msg.length > 10 && !msg.startsWith('Co-Authored')) {
-                  commitSet.add(msg.slice(0, 150));
+                  turnCommits.push(msg.slice(0, 150));
                 }
                 break;
               }
@@ -438,6 +441,8 @@ async function parseTranscriptSinglePass(transcriptPath: string): Promise<Transc
 
         // === 2. User Requests 추출 ===
         if (role === 'human' || role === 'user') {
+          // 턴 경계 = 사람 글이 있는 user 줄(길이 무관 — 「계속」 도 새 턴). 도구 결과·메타·하네스 알림은 경계가 아니다
+          if (humanTurn(entry).text) turnCommits = [];
           const text = parseUserText(entry);
           if (text) {
             const planMatch = text.match(/^Implement the following plan:\s*\n+#\s*(.+)/);
@@ -484,8 +489,8 @@ async function parseTranscriptSinglePass(transcriptPath: string): Promise<Transc
 
   // === Post-processing ===
 
-  // Commits
-  result.commitMessages = [...commitSet].slice(0, 5);
+  // Commits — 이번 턴 것만, 최신 순(중복은 최신 위치 하나)
+  result.commitMessages = [...new Set([...turnCommits].reverse())].slice(0, 5);
 
   // Decisions (최근 assistant 메시지에서)
   for (const msg of result.recentAssistantMessages) {
