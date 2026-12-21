@@ -659,8 +659,9 @@ function renderFileEvidence(row: {
     // [Priority 3] 사용자 지시사항 (가장 중요 - 예산 부족해도 high priority는 포함)
     // T261222-062093: 헤드리스(자동) 실행에는 넣지 않는다 — 사람 대화에서 저장된 🔴 지시(외부 배포 등)가
     // 자동 작업에 「지금 지시」 로 주입됐다. 그런 실행의 정본은 작업 프롬프트다.
-    if (isHeadless()) {
-      led.omit('directives', 'headless-run');
+    // T261222-dc1b2a: PASSBATON_ROLE=task(독립 자동 작업)도 같다 — 실행기가 sdk-* 진입점·PASSBATON_HEADLESS 를 안 넘겨도 빠지게.
+    if (isHeadless() || readRunOrigin() === 'task') {
+      led.omit('directives', isHeadless() ? 'headless-run' : 'task-run');
     } else try {
       const directives = (db.prepare(`
         SELECT directive, priority, context, created_at FROM user_directives
