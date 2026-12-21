@@ -144,6 +144,23 @@ describe.skipIf(!built)('PB156-100 대화 카드의 State — 확인된 loop 기
     ]);
   });
 
+  it('현재 세션이 loop · active_context 가 비-loop 행과 연결 → origin unknown · 「이전 실행의 기록」 표시(표시 없는 State 금지)', () => {
+    const { ws, proj, dbPath } = workspace();
+    seed(dbPath, ROWS, { state: ROWS[1].work, at: '2026-10-23 02:00:01' });
+    expect(stateLines(start(ws, proj, 'loop'))).toEqual([
+      `📍 **State**: ${ROWS[1].work} _(via unknown · recorded 2026-10-23 02:00 (DB time) · origin unknown · written by an earlier run, not this run's own last state)_`,
+    ]);
+  });
+
+  it('현재 세션이 loop · 어느 행과도 연결 안 된 active_context → origin unknown · 「이전 실행의 기록」 표시', () => {
+    const { ws, proj, dbPath } = workspace();
+    seed(dbPath, ROWS, { state: 'update_active_context 가 적은 상태 — 어느 세션 행과도 같지 않다', at: '2026-10-23 06:00:00' });
+    const s = stateLines(start(ws, proj, 'loop'));
+    expect(s).toHaveLength(1);
+    expect(s[0]).toContain('recorded 2026-10-23 06:00 (DB time) · origin unknown · written by an earlier run');
+    expect(s[0]).not.toContain('origin loop');
+  });
+
   it('잘못된 값(Loop)은 loop 가 아니다 → 대화 카드 취급', () => {
     const { ws, proj, dbPath } = workspace();
     seed(dbPath, ROWS, LOOP_ACTIVE);

@@ -175,8 +175,8 @@ describe.skipIf(!built)('PB165-200 Stop 이 고른 분기를 같은 행에 · �
       .run('루프 — 이번 루프에서도 아무것도 하지 않았습니다', '2026-10-23 05:00:01', 'assistant-text');
     db.close();
     expect(stateLine(start(ws, proj))).toBe('📍 **State**: 대화 B — 미니맵 H 요청서와 체크리스트를 정리했다 _(via commit message · recorded 2026-10-23 02:00 (DB time) · origin unknown · newer loop records excluded)_');
-    // loop 카드는 active_context 그대로 — 그 행의 출처
-    expect(stateLine(start(ws, proj, 'loop'))).toBe('📍 **State**: 루프 — 이번 루프에서도 아무것도 하지 않았습니다 _(via assistant text)_');
+    // loop 카드는 active_context 그대로 — 그 행의 출처 + 시각·실행 출처·「이전 실행의 기록」 표시(원인 B)
+    expect(stateLine(start(ws, proj, 'loop'))).toBe("📍 **State**: 루프 — 이번 루프에서도 아무것도 하지 않았습니다 _(via assistant text · recorded 2026-10-23 05:00 (DB time) · origin loop · written by an earlier run, not this run's own last state)_");
   });
 
   it('옛 행(NULL)은 글이 커밋처럼 생겨도 via unknown — 추정하지 않는다', () => {
