@@ -17,7 +17,7 @@ import * as crypto from 'crypto';
 import Database from 'better-sqlite3';
 import { logHookError, isCodexHost, isGeminiHost } from '../utils/logger.js';
 import { isEnabled } from '../utils/config.js';
-import { detectWorkspaceRoot, isEphemeralRoot, resolveWorkspaceRoot } from '../utils/workspace.js';
+import { detectWorkspaceRoot, isEphemeralRoot, resolveWorkspaceRoot, checkoutId } from '../utils/workspace.js';
 import { readRoutingDeclaration, recordAttribution, isWorkspaceRootCwd } from '../utils/routing.js';
 import { ensureSessionsDb } from '../db/bootstrap.js';
 import { filterTrackedPaths, partitionTrackedPaths, displayName } from '../utils/paths.js';
@@ -896,10 +896,13 @@ async function main() {
         declStatus?: 'unreadable' | 'malformed';
         artifacts?: { patterns: number; matched: number; problems: string[] };
       };
+      /** L-76: 이 Stop 이 난 체크아웃 — git 워크트리면 그 폴더 이름, 본체(또는 git 밖)면 null. 칸이 없는 옛 행 = 모름 */
+      checkout?: string | null;
     } = {
       source: 'none',
       observedVia: 'edit_write_hook',
       unobserved: 'shell-driven edits (Bash/PowerShell) and generated output are not observed',
+      checkout: checkoutId(cwd),
     };
 
 

@@ -9,7 +9,7 @@ import Database from 'better-sqlite3';
 import { logHookError, emitContext, isCodexHost, isGeminiHost } from '../utils/logger.js';
 import { isEnabled } from '../utils/config.js';
 import { trace, tpathOf } from '../utils/hook-trace.js';
-import { resolveWorkspaceRoot } from '../utils/workspace.js';
+import { resolveWorkspaceRoot, checkoutId } from '../utils/workspace.js';
 import { ensureSessionsDb } from '../db/bootstrap.js';
 import { revalidateDirective } from '../utils/directive.js';
 import { buildResumeCard, clampCardChars, type ResumeCard } from '../utils/resume-card.js';
@@ -191,6 +191,81 @@ function selectState(db: Database.Database, project: string, thisOrigin: 'loop' 
   return { text: row.last_work, blockers, meta: `${when(row.timestamp)} · origin unknown · newer loop records excluded`, via: viaWithBasis(row.summary_source, row.summary_basis), src: `sessions:${row.id}`, at: row.timestamp };
 }
 
+/**
+ * L-76: 행이 어느 체크아웃에서 적혔나 — file_coverage.checkout. 문자열 = 워크트리 이름, null = 본체,
+ * undefined = 모름(칸 없는 옛 행·MCP session_end 행·JSON 깨짐).
+ */
+function rowCheckout(fileCoverage: string | null | undefined): string | null | undefined {
+  if (!fileCoverage) return undefined;
+  try {
+    const cov: unknown = JSON.parse(fileCoverage);
+    if (!cov || typeof cov !== 'object' || !('checkout' in cov)) return undefined;
+    const c = cov.checkout;
+    return typeof c === 'string' ? c : c === null ? null : undefined;
+  } catch {
+    return undefined;
+  }
+}
+const checkoutLabel = (c: string | null | undefined) => (c === undefined ? 'checkout unknown' : c === null ? 'main checkout' : `worktree ${c}`);
+
+/**
+ * L-76: 워크트리 cwd 의 State — **같은 체크아웃**에서 적힌 최신 적격 행을 먼저 쓴다. 없으면 기존 selectState 결과에
+ * 「다른 체크아웃」 꼬리표를 붙인다(지우지 않는다 · 마지막 상태로 읽히지 않게만).
+ * here 가 null(본체 cwd)이면 selectState 그대로 — 본체 동작 불변.
+ */
+function selectStateForCheckout(db: Database.Database, project: string, thisOrigin: 'loop' | 'unknown', here: string | null): PickedState | null {
+  if (here === null) return selectState(db, project, thisOrigin);
+  const cols = new Set((db.prepare('PRAGMA table_info(sessions)').all() as Array<{ name: string }>).map(c => c.name));
+  if (!cols.has('file_coverage')) return selectState(db, project, thisOrigin);
+  const hasOrigin = cols.has('run_origin');
+  const hasEvidence = ['workspace_writes', 'modified_files'].every(c => cols.has(c));
+  const hasSource = cols.has('summary_source');
+  const hasBasis = cols.has('summary_basis');
+  const rows = db.prepare(`
+    SELECT id, last_work, issues, timestamp, file_coverage${hasEvidence ? ', workspace_writes, modified_files' : ''}${hasSource ? ', summary_source' : ''}${hasBasis ? ', summary_basis' : ''} FROM sessions
+    WHERE project = ?
+      ${hasOrigin && thisOrigin !== 'loop' ? "AND COALESCE(run_origin, 'unknown') != 'loop'" : ''}
+      AND last_work NOT IN ('Session ended', 'Session work completed', 'Session started', '')
+      AND length(last_work) > 15
+    ORDER BY timestamp DESC, id DESC LIMIT 200
+  `).all(project) as Array<{ id: number; last_work: string; issues: string | null; timestamp: string | null; file_coverage: string | null;
+    workspace_writes?: string | null; modified_files?: string | null; summary_source?: string | null; summary_basis?: string | null }>;
+  const parse = <T>(raw: string | null | undefined, fallback: T): T => {
+    if (!raw) return fallback;
+    try { return JSON.parse(raw) as T; } catch { return fallback; }
+  };
+  // selectState 의 worked 와 같은 기준(이번 턴에 일한 증거)
+  const worked = (r: typeof rows[number]) => {
+    const ws = parse<Array<{ written?: string[]; committed?: string[] }>>(r.workspace_writes, []);
+    if (ws.some(w => (w.written?.length ?? 0) > 0 || (w.committed?.length ?? 0) > 0)) return true;
+    const cov = parse<{ source?: string } | null>(r.file_coverage, null);
+    return cov?.source === 'turn_scoped' && parse<string[]>(r.modified_files, []).length > 0;
+  };
+  const when = (t: string | null | undefined) => (t ? `recorded ${t.slice(0, 16)} (DB time)` : 'recorded ?');
+  const mine = rows.filter(r => rowCheckout(r.file_coverage) === here);
+  const row = mine.find(worked) ?? mine[0];
+  if (row) {
+    const blockers = row.issues && row.issues.trim() !== '' && parse<unknown>(row.issues, undefined) === undefined ? row.issues : null;
+    return { text: row.last_work, blockers, meta: `${when(row.timestamp)} · this checkout (${checkoutLabel(here)})`,
+      via: viaWithBasis(row.summary_source, row.summary_basis), src: `sessions:${row.id}`, at: row.timestamp };
+  }
+
+  // 같은 체크아웃 기록 없음 → 기존 선택 + 어디서 온 것인지 꼬리표
+  const base = selectState(db, project, thisOrigin);
+  if (!base || base.src === 'none') return base;
+  let from: string | null | undefined;
+  if (base.src?.startsWith('sessions:')) {
+    const r = db.prepare('SELECT file_coverage FROM sessions WHERE id = ?').get(Number(base.src.slice(9))) as { file_coverage: string | null } | undefined;
+    from = rowCheckout(r?.file_coverage);
+  } else {
+    const r = db.prepare('SELECT file_coverage FROM sessions WHERE project = ? AND last_work = ? ORDER BY timestamp DESC, id DESC LIMIT 1')
+      .get(project, base.text) as { file_coverage: string | null } | undefined;
+    from = rowCheckout(r?.file_coverage);
+  }
+  const tag = `⚠ not from this checkout (${checkoutLabel(here)}) — written in ${checkoutLabel(from)}; not this worktree's last state`;
+  return { ...base, meta: base.meta ? `${base.meta} · ${tag}` : tag };
+}
+
 // 2.8 (PB170-100 N3): 카드 조각의 원천 식별 — 원천마다 경로@sha1(못 읽었으면 결과)
 const cardIds = (c: ResumeCard) => c.items.map(i => `${i.path}@${i.sha ?? i.outcome}`).join(',');
 
@@ -312,7 +387,9 @@ function loadContext(dbPath: string, project: string, source?: string, projectPa
 
     // [Priority 1] 현재 상태
     // 2.7.3 (reply-156 PB156-100): 대화 카드(현재 출처 ≠ loop)는 확인된 loop 기록을 State 로 쓰지 않는다 — selectState 참고.
-    const picked = selectState(db, readProject, readRunOrigin());
+    // L-76: 워크트리 cwd 면 같은 체크아웃의 기록을 먼저 · 본체 cwd(here=null)는 기존 그대로
+    const here = checkoutId(hookCwd || process.cwd());
+    const picked = selectStateForCheckout(db, readProject, readRunOrigin(), here);
     if (picked) {
       // 카드가 있으면 State 는 「마지막으로 기록된 것」일 뿐이다 — 정본은 카드 쪽이다.
       // 컴팩션 직후라도 이 값은 마지막 Stop 이 적은 것이지 컴팩션이 만든 것이 아니다(2.6.1).
@@ -475,7 +552,9 @@ function renderFileEvidence(row: {
     const hasOrigin = sessionCols.has('run_origin');
     const hideLoop = thisOrigin !== 'loop' && hasOrigin;
     const markUnknown = thisOrigin !== 'loop';
-    const recentSessions = db.prepare(`
+    // L-76: 워크트리 cwd 면 넉넉히 읽어 같은 체크아웃 행을 앞으로(시간 순 유지) · 다른 체크아웃 행엔 꼬리표. 본체 cwd 는 그대로 LIMIT 3.
+    const byCheckout = here !== null && hasEvidence;
+    const recentRows = db.prepare(`
       SELECT id, last_work, next_tasks, issues, timestamp${extraCols}${hasOrigin ? ', run_origin' : ''}${hasSummarySource ? ', summary_source' : ''}${hasSummaryBasis ? ', summary_basis' : ''} FROM sessions
       WHERE project = ?
         ${hideLoop ? "AND COALESCE(run_origin, 'unknown') != 'loop'" : ''}
@@ -484,13 +563,16 @@ function renderFileEvidence(row: {
         AND last_work != 'Session started'
         AND last_work != ''
         AND length(last_work) > 15
-      ORDER BY timestamp DESC LIMIT 3
+      ORDER BY timestamp DESC LIMIT ${byCheckout ? 50 : 3}
     `).all(readProject) as Array<{
       id: number; last_work: string; next_tasks: string; issues: string; timestamp: string;
       user_intent?: string | null; modified_files?: string | null;
       workspace_writes?: string | null; file_coverage?: string | null;
       run_origin?: string | null; summary_source?: string | null; summary_basis?: string | null;
     }>;
+    const recentSessions = byCheckout
+      ? [...recentRows.filter(r => rowCheckout(r.file_coverage) === here), ...recentRows.filter(r => rowCheckout(r.file_coverage) !== here)].slice(0, 3)
+      : recentRows;
 
     // 2.7.3 (PB154-C): loop 최소 카드면 Recent Sessions 를 싣지 않는다(행은 그대로 · 노출만)
     if (recentSessions.length > 0 && tokenBudget > 100 && !card?.minimal) {
@@ -503,7 +585,8 @@ function renderFileEvidence(row: {
         // P1-3 (2026-08-10): 60자는 문장 중간을 잘라 요약이 무의미했다(실측 최근30일 326/376 절단, AVG 121.9자).
         // 140자로 확대 — 예산 초과 시 이 블록은 통째로 skip되는 구조라 오버플로 위험 없음.
         const work = session.last_work.length > 140 ? session.last_work.slice(0, 140) + '...' : session.last_work;
-        const tag = markUnknown && session.run_origin !== 'loop' ? ' [origin unknown]' : '';
+        const tag = (markUnknown && session.run_origin !== 'loop' ? ' [origin unknown]' : '')
+          + (byCheckout && rowCheckout(session.file_coverage) !== here ? ` [other checkout: ${checkoutLabel(rowCheckout(session.file_coverage))}]` : '');
         // 2.7.3 (PB165-200): 그 행의 생성 출처 — 칸이 없는 옛 DB·NULL 은 via unknown
         sessionLines.push(`- [${session.timestamp?.slice(0, 10) || '?'}]${tag} ${work} _(${viaWithBasis(session.summary_source, session.summary_basis)})_`);
 

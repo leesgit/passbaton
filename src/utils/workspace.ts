@@ -120,6 +120,22 @@ function resolveWorktreeMain(start: string): string | null {
 }
 
 /**
+ * L-76: cwd 가 속한 **체크아웃** 식별 — git 워크트리면 그 워크트리 폴더 이름, 본체(또는 git 밖)면 null.
+ *
+ * resolveWorkspaceRoot 는 워크트리를 본체 루트로 접는다(DB 를 한 곳에 모으려고). 그래서 같은 프로젝트 행에
+ * 여러 체크아웃의 기록이 섞이고, 워크트리 세션 카드가 다른 체크아웃의 State·Recent 를 「마지막 상태」 로 받았다
+ * (pbaudit #2 · 자동 작업 12/12). 행에 이 값을 적어 두고 읽는 쪽이 같은 체크아웃을 먼저 고른다.
+ * 서브모듈(.git 파일이지만 worktrees 아래가 아님)은 mainWorktreeRoot 가 null 이라 본체로 본다.
+ */
+export function checkoutId(cwd: string): string | null {
+  for (const dir of candidateDirs(path.resolve(cwd))) {
+    if (!fs.existsSync(path.join(dir, '.git'))) continue;
+    return mainWorktreeRoot(dir) ? path.basename(dir) : null;
+  }
+  return null;
+}
+
+/**
  * 이 경로가 **워크스페이스가 아니라 임시 작업 디렉터리**인가.
  *
  * ★ 실측(2026-09-08)으로 잡힌 문제다. `codex exec` 를 스크래치패드에서 돌리면

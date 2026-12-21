@@ -1,0 +1,149 @@
+// L-76 — 워크트리·동시 세션 State 소속 (pbaudit #2: 자동 작업 12/12 가 다른 작업 State 를 받음)
+//
+// 계약: ① Stop 행의 file_coverage.checkout = 워크트리 폴더 이름 · 본체면 null
+//       ② 워크트리 cwd 의 State·Recent 는 같은 체크아웃 행을 먼저 · 다른 체크아웃 것은 꼬리표
+//       ③ 본체 cwd 는 기존 동작 그대로(꼬리표·재정렬 없음)
+// HOME 격리(L-53): 시험 프로세스가 진짜 프로필의 DB 로 새지 않게 HOME·USERPROFILE 을 임시 폴더로.
+
+import { describe, it, expect, afterEach } from 'vitest';
+import { spawnSync } from 'child_process';
+import Database from 'better-sqlite3';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { fileURLToPath } from 'url';
+import { migrateSchema } from '../src/db/migrate.js';
+import { checkoutId } from '../src/utils/workspace.js';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const SESSION_START = path.resolve(here, '../dist/hooks/session-start.js');
+const SESSION_END = path.resolve(here, '../dist/hooks/session-end.js');
+const built = [SESSION_START, SESSION_END].every(f => fs.existsSync(f));
+if (process.env.CI && !built) throw new Error('dist/ missing — run `npm run build` before the e2e tests');
+
+const roots: string[] = [];
+afterEach(() => {
+  while (roots.length) {
+    try { fs.rmSync(roots.pop()!, { recursive: true, force: true }); } catch { /* noop */ }
+  }
+});
+
+/** ws/apps/game = 본체 레포(.git 디렉터리) · ws/apps/game/.ops-wt/T1 = 그 워크트리(.git 파일) */
+function workspace() {
+  const ws = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'pb-l76-')));
+  roots.push(ws);
+  const proj = path.join(ws, 'apps', 'game');
+  fs.mkdirSync(path.join(proj, '.git', 'worktrees', 'T1'), { recursive: true });
+  const wt = path.join(proj, '.ops-wt', 'T1');
+  fs.mkdirSync(wt, { recursive: true });
+  fs.writeFileSync(path.join(wt, '.git'), `gitdir: ${path.join(proj, '.git', 'worktrees', 'T1')}\n`);
+  fs.mkdirSync(path.join(ws, '.claude'), { recursive: true });
+  const home = path.join(ws, 'home');
+  fs.mkdirSync(home);
+  return { ws, proj, wt, home, dbPath: path.join(ws, '.claude', 'sessions.db') };
+}
+
+type Row = { work: string; at: string; checkout: string | null | undefined };
+const cov = (checkout: string | null | undefined) =>
+  JSON.stringify(checkout === undefined ? { source: 'turn_scoped' } : { source: 'turn_scoped', checkout });
+
+function seed(dbPath: string, rows: Row[], active: string) {
+  const db = new Database(dbPath);
+  migrateSchema(db);
+  const ins = db.prepare(`INSERT INTO sessions (project, last_work, timestamp, run_origin, file_coverage, workspace_writes, modified_files)
+    VALUES ('game', ?, ?, 'unknown', ?, '[]', '["src/a.ts"]')`);
+  for (const r of rows) ins.run(r.work, r.at, cov(r.checkout));
+  db.prepare("INSERT INTO active_context (project, current_state, updated_at) VALUES ('game', ?, '2026-12-22 03:00:00')").run(active);
+  db.close();
+}
+
+function hook(file: string, ws: string, home: string, payload: Record<string, unknown>): string {
+  const env: NodeJS.ProcessEnv = { ...process.env, WORKSPACE_ROOT: ws, HOME: home, USERPROFILE: home };
+  delete env.PASSBATON_ROLE;
+  const r = spawnSync('node', [file], { input: JSON.stringify(payload), encoding: 'utf-8', env });
+  expect(r.status, `${path.basename(file)} exit (stderr: ${r.stderr?.slice(0, 300)})`).toBe(0);
+  expect(r.stderr ?? '').not.toMatch(/Error|SqliteError/);
+  return r.stdout;
+}
+const start = (ws: string, home: string, cwd: string) => hook(SESSION_START, ws, home, { cwd, session_id: 'S', source: 'startup' });
+const stateLine = (out: string) => out.split(/\r?\n/).find(l => l.includes('📍')) ?? '';
+const recentLines = (out: string) => {
+  const ls = out.split(/\r?\n/);
+  const i = ls.findIndex(l => l.includes('## Recent Sessions'));
+  return i < 0 ? [] : ls.slice(i + 1).filter(l => l.startsWith('- ['));
+};
+
+const MAIN = '본체 작업 — 결제 화면 문구를 정리했습니다 (다른 체크아웃)';
+const MINE = '워크트리 T1 작업 — 지도 렌더 캐시를 고쳤습니다';
+const ROWS: Row[] = [
+  { work: MINE, at: '2026-12-22 01:00:00', checkout: 'T1' },
+  { work: '다른 워크트리 T2 작업 — 로그 회전 설정을 바꿨습니다', at: '2026-12-22 02:00:00', checkout: 'T2' },
+  { work: MAIN, at: '2026-12-22 03:00:00', checkout: null },
+];
+
+describe('L-76 checkoutId', () => {
+  it('워크트리 = 폴더 이름 · 본체 = null · 하위 폴더도 같은 체크아웃', () => {
+    const { proj, wt } = workspace();
+    fs.mkdirSync(path.join(wt, 'src'));
+    expect(checkoutId(wt)).toBe('T1');
+    expect(checkoutId(path.join(wt, 'src'))).toBe('T1');
+    expect(checkoutId(proj)).toBeNull();
+  });
+});
+
+describe.skipIf(!built)('L-76 State·Recent 체크아웃 소속', () => {
+  it('① Stop 행에 체크아웃 식별 — 워크트리 T1 · 본체 null', () => {
+    const { ws, proj, wt, home, dbPath } = workspace();
+    const t = path.join(ws, 't.jsonl');
+    const write = (text: string) => fs.writeFileSync(t, [
+      { uuid: `u-${text.length}`, type: 'user', message: { role: 'user', content: '작업 지시' } },
+      { uuid: `a-${text.length}`, type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text }] } },
+    ].map(l => JSON.stringify(l)).join('\n') + '\n');
+    write('워크트리에서 — 캐시 무효화 조건을 정리했습니다.');
+    hook(SESSION_END, ws, home, { cwd: wt, session_id: 'W', transcript_path: t });
+    write('본체에서 — 결제 화면 문구 묶음을 다시 정리했습니다.');
+    hook(SESSION_END, ws, home, { cwd: proj, session_id: 'M', transcript_path: t });
+    const db = new Database(dbPath, { readonly: true });
+    const rows = db.prepare("SELECT session_id, file_coverage FROM sessions WHERE project = 'game'").all() as Array<{ session_id: string; file_coverage: string }>;
+    db.close();
+    const by = Object.fromEntries(rows.map(r => [r.session_id, JSON.parse(r.file_coverage) as { checkout?: unknown }]));
+    expect(by.W.checkout).toBe('T1');
+    expect(by.M).toHaveProperty('checkout', null);
+  });
+
+  it('② 워크트리 cwd: State = 같은 체크아웃 행 · Recent 같은 체크아웃 먼저 · 다른 것 꼬리표', () => {
+    const { ws, wt, home, dbPath } = workspace();
+    seed(dbPath, ROWS, MAIN);
+    const out = start(ws, home, wt);
+    const s = stateLine(out);
+    expect(s).toContain(MINE);
+    expect(s).toContain('this checkout (worktree T1)');
+    expect(s).not.toContain(MAIN);
+    const r = recentLines(out);
+    expect(r[0]).toContain(MINE);
+    expect(r[0]).not.toContain('[other checkout');
+    expect(r.slice(1).every(l => l.includes('[other checkout: '))).toBe(true);
+    expect(r.join('\n')).toContain('[other checkout: main checkout]');
+    expect(r.join('\n')).toContain('[other checkout: worktree T2]');
+  });
+
+  it('② 워크트리 cwd 에 자기 행이 없으면: 기존 선택 + 「다른 체크아웃」 꼬리표', () => {
+    const { ws, wt, home, dbPath } = workspace();
+    seed(dbPath, ROWS.filter(r => r.checkout !== 'T1'), MAIN);
+    const s = stateLine(start(ws, home, wt));
+    expect(s).toContain(MAIN);
+    expect(s).toContain('⚠ not from this checkout (worktree T1) — written in main checkout');
+  });
+
+  it('③ 본체 cwd: 동작 불변 — active_context 그대로 · 꼬리표·재정렬 없음', () => {
+    const { ws, proj, home, dbPath } = workspace();
+    seed(dbPath, ROWS, MAIN);
+    const out = start(ws, home, proj);
+    const s = stateLine(out);
+    expect(s).toContain(MAIN);
+    expect(s).not.toMatch(/checkout/);
+    const r = recentLines(out);
+    expect(r[0]).toContain(MAIN);
+    expect(r.join('\n')).not.toContain('[other checkout');
+  });
+});
