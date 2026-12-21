@@ -545,6 +545,29 @@ describe('PB141·PB142 — Stop 의 명령 인자·사람 인용 · 이번 컴�
     expect(hook(SESSION_START, ws, { cwd: proj, session_id: 's1', source: 'compact', transcript_path: TP(ws) })).toContain('컴팩션 전 요청');
   });
 
+  it.skipIf(!built)('L-73 미리 계산된 컴팩션 — PreCompact 뒤에 대화가 이어진 다음 경계가 붙어도 경계 앞 마지막 사람 요청이 나온다', () => {
+    // 실측 d4dd8f5e(2026-12-21): PreCompact 10:19 → 사람 요청 11:03 → 경계(precomputed) 11:04 → 블록 없음(not-this-compaction)
+    const { ws, proj } = workspace();
+    hook(SESSION_START, ws, { cwd: proj, session_id: 's1' });
+    const t1: Line[] = [human('요약 시작 전 옛 요청'), reply('네')];
+    hook(PRE_COMPACT, ws, { cwd: proj, session_id: 's1', transcript_path: transcript(ws, t1) });
+    const t2: Line[] = [...t1, human('사주멍 aws에서 webhook 날릴거야'), reply('찾습니다.'), toolResult()];
+    transcript(ws, [...t2,
+      { type: 'system', subtype: 'compact_boundary' },
+      { type: 'user', isCompactSummary: true, isVisibleInTranscriptOnly: true, message: { role: 'user', content: 'This session is being continued …' } },
+    ]);
+    const out = hook(SESSION_START, ws, { cwd: proj, session_id: 's1', source: 'compact', transcript_path: TP(ws) });
+    expect(out).toContain('♻️ **Recovered after compaction**');
+    expect(out).toContain('Last human request (a request, not a result): 사주멍 aws에서 webhook 날릴거야');
+    expect(out).not.toContain('요약 시작 전 옛 요청');
+    // 반례: 경계 뒤에 대화가 이어졌으면(이번 컴팩션 직후가 아니면) 트랜스크립트로도 내지 않는다
+    transcript(ws, [...t2,
+      { type: 'system', subtype: 'compact_boundary' },
+      human('경계 뒤 새 요청'), reply('네'),
+    ]);
+    expect(hook(SESSION_START, ws, { cwd: proj, session_id: 's1', source: 'compact', transcript_path: TP(ws) })).not.toContain('Recovered after compaction');
+  });
+
   it.skipIf(!built)('PB142-01 판정 근거가 없으면 내지 않는다 — 트랜스크립트 경로 없음 · pre_uuid 없는 옛 행', () => {
     const { ws, proj, dbPath } = workspace();
     hook(SESSION_START, ws, { cwd: proj, session_id: 's1' });

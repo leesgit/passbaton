@@ -5,7 +5,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { humanTurn, requestLine } from './human-turn.js';
-import { lastUuid, type TranscriptLine } from './compact-id.js';
+import { lastUuid, matchCompaction, type TranscriptLine } from './compact-id.js';
 
 export interface HandoverContext {
   /** 마지막 사람 요청(요청이지 결과가 아니다) */
@@ -249,4 +249,23 @@ export function snapshotHandover(entries: TranscriptLine[], bases: string[]): Ha
     handover: !unreadable && messages.length > 0 ? buildHandoverContext(messages, bases) : null,
     preUuid: lastUuid(entries),
   };
+}
+
+/**
+ * ★ L-73 (블록 누락형 · 2026-12-22): **미리 계산된 컴팩션**(compact_boundary.compactMetadata.precomputed)은
+ *   PreCompact 가 요약을 만들기 시작할 때 돌고, 경계는 그 뒤 몇 분~한 시간 뒤에 붙는다. 그 사이 대화가 이어지므로
+ *   PreCompact 의 행은 pre_uuid 뒤에 대화가 있어 「지난 것」(not-this-compaction)이 되거나, 그때 창에 사람 요청이
+ *   없어 아예 지워진다(no-handover-row). 실측 d4dd8f5e: 경계 7 건 모두 precomputed · PreCompact 는 4~54 분 앞.
+ *   그래서 SessionStart(compact) 가 **지금 트랜스크립트의 마지막 경계 앞 구간**으로 같은 규칙의 인계를 다시 만든다.
+ *   경계 뒤에 대화가 이어졌으면(이번 컴팩션 직후가 아니면) 내지 않는다 — matchCompaction 과 같은 판정.
+ */
+export function handoverBeforeBoundary(entries: TranscriptLine[], bases: string[]): HandoverContext | null {
+  let b = -1;
+  for (let i = entries.length - 1; i >= 0; i--) {
+    if (entries[i].subtype === 'compact_boundary') { b = i; break; }
+  }
+  if (b < 0) return null;
+  const before = entries.slice(0, b);
+  if (matchCompaction(entries, lastUuid(before)) !== 'current') return null;
+  return snapshotHandover(before, bases).handover;
 }

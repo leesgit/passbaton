@@ -16,6 +16,7 @@ import { buildResumeCard, clampCardChars, type ResumeCard } from '../utils/resum
 import { InjectLedger, sha12 } from '../utils/inject-ledger.js';
 import { traceResumeEvent } from '../utils/resume-event.js';
 import { readTailLines, matchCompaction } from '../utils/compact-id.js';
+import { handoverBeforeBoundary } from '../utils/handover.js';
 import { readRunOrigin } from '../utils/run-origin.js';
 import { viaWithBasis } from '../utils/summary-source.js';
 import { readRoutingDeclaration, releaseCommand, routedBlock, currentRoute, routeClearedBlock, isWorkspaceRootCwd, routeRowId, recordAttribution } from '../utils/routing.js';
@@ -272,17 +273,30 @@ function loadContext(dbPath: string, project: string, source?: string, projectPa
       try {
         const h = db.prepare('SELECT request, pending, active_file, pre_uuid FROM compact_handover WHERE session_id = ? AND project = ?')
           .get(sessionId, project) as { request: string | null; pending: number; active_file: string | null; pre_uuid: string | null } | undefined;
-        const current = !!h && matchCompaction(readTailLines(transcriptPath), h.pre_uuid) === 'current';
-        const hid = `compact_handover:${sessionId}`;
-        if (!h) led.omit('recovered', 'no-handover-row', hid);
-        else if (!current) led.omit('recovered', 'not-this-compaction', hid);
-        else if (!(h.request || h.active_file)) led.omit('recovered', 'empty-handover', hid);
-        if (h && current && (h.request || h.active_file)) {
+        const tail = readTailLines(transcriptPath);
+        const current = !!h && matchCompaction(tail, h.pre_uuid) === 'current';
+        let hid = `compact_handover:${sessionId}`;
+        let rec: { request: string | null; pending: boolean; active_file: string | null } | null =
+          h && current && (h.request || h.active_file) ? { request: h.request, pending: !!h.pending, active_file: h.active_file } : null;
+        if (!rec) {
+          const why = !h ? 'no-handover-row' : !current ? 'not-this-compaction' : 'empty-handover';
+          // L-73 (블록 누락형): 미리 계산된 컴팩션은 PreCompact 가 경계보다 몇 분~한 시간 앞에 돈다 —
+          //   행이 없거나 지난 것이면 지금 트랜스크립트의 마지막 경계 앞 구간으로 다시 만든다(utils/handover.ts).
+          //   원장 ids 에 행이 빠진 사유를 남겨 둔다(transcript-boundary:<행 사유>)
+          const t = handoverBeforeBoundary(tail, [hookCwd || process.cwd(), workspaceRoot]);
+          if (t && (t.request || t.activeFile)) {
+            rec = { request: t.request, pending: t.pending, active_file: t.activeFile };
+            hid = `transcript-boundary:${why}:${sessionId}`;
+          } else {
+            led.omit('recovered', why, hid);
+          }
+        }
+        if (rec) {
           const bits = ['♻️ **Recovered after compaction**'];
-          if (h.request) bits.push(`- Last human request (a request, not a result${h.pending ? ' · no reply yet' : ''}): ${h.request}`);
+          if (rec.request) bits.push(`- Last human request (a request, not a result${rec.pending ? ' · no reply yet' : ''}): ${rec.request}`);
           // 2.8 (PB174-010 (d)): 사람 요청을 못 가렸으면 그렇다고 쓴다 — 빈자리를 남은 글(알림 등)로 채우지 않는다
           else bits.push('- Last human request: not identified (only system/harness lines before this compaction — ask, do not guess)');
-          if (h.active_file) bits.push(`- Active file: ${h.active_file}`);
+          if (rec.active_file) bits.push(`- Active file: ${rec.active_file}`);
           const block = bits.join('\n');
           // 카드 다음 자리다. 카드가 예산을 다 먹었으면 넣지 않는다 — 예산을 넘기지 않는 것이 먼저
           const cost = estimateTokens(block);
