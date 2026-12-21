@@ -79,6 +79,46 @@ describe('readRunOrigin — 명시된 loop 만', () => {
   });
 });
 
+describe('ops-next 헤드리스→loop opt-in (PASSBATON_HEADLESS_AS_LOOP=1)', () => {
+  const H = { CLAUDE_CODE_ENTRYPOINT: 'sdk-cli' };
+  it('opt-in + 헤드리스 + ROLE 미설정·빈 값 → loop', () => {
+    expect(readRunOrigin({ ...H, PASSBATON_HEADLESS_AS_LOOP: '1' })).toBe('loop');
+    expect(readRunOrigin({ ...H, PASSBATON_HEADLESS_AS_LOOP: ' 1\n', PASSBATON_ROLE: '' })).toBe('loop');
+    expect(readRunOrigin({ CLAUDE_CODE_ENTRYPOINT: 'sdk-ts', PASSBATON_HEADLESS_AS_LOOP: '1', PASSBATON_ROLE: '  ' })).toBe('loop');
+  });
+  it('opt-in 없음·다른 값 → 기존대로 unknown (기본 꺼짐)', () => {
+    for (const v of [undefined, '', '0', 'true', 'yes', '01']) {
+      expect(readRunOrigin(v === undefined ? H : { ...H, PASSBATON_HEADLESS_AS_LOOP: v }), String(v)).toBe('unknown');
+    }
+  });
+  it('헤드리스 아님(대화·미설정) → opt-in 이 있어도 unknown', () => {
+    for (const e of [undefined, '', 'cli']) {
+      const env: NodeJS.ProcessEnv = { PASSBATON_HEADLESS_AS_LOOP: '1' };
+      if (e !== undefined) env.CLAUDE_CODE_ENTRYPOINT = e;
+      expect(readRunOrigin(env), String(e)).toBe('unknown');
+    }
+  });
+  it('명시된 ROLE 값은 덮지 않는다 — Loop·chat 은 unknown 그대로', () => {
+    for (const v of ['Loop', 'chat', '1']) {
+      expect(readRunOrigin({ ...H, PASSBATON_HEADLESS_AS_LOOP: '1', PASSBATON_ROLE: v }), v).toBe('unknown');
+    }
+  });
+
+  it.skipIf(!built)('Stop: opt-in 헤드리스 행은 loop · opt-in 없는 헤드리스 행은 unknown', () => {
+    const { ws, proj, dbPath } = workspace();
+    hook(SESSION_START, ws, { cwd: proj, session_id: 'S' });
+    const run = (sid: string, extra: Record<string, string>) => {
+      const env: NodeJS.ProcessEnv = { ...process.env, WORKSPACE_ROOT: ws, ...extra };
+      delete env.PASSBATON_ROLE;
+      const r = spawnSync('node', [SESSION_END], { input: JSON.stringify({ cwd: proj, session_id: sid, transcript_path: transcript(ws, `${sid}.jsonl`, [`일 ${sid}`]) }), encoding: 'utf-8', env });
+      expect(r.status, `session-end exit (stderr: ${r.stderr?.slice(0, 300)})`).toBe(0);
+    };
+    run('H1', { CLAUDE_CODE_ENTRYPOINT: 'sdk-cli', PASSBATON_HEADLESS_AS_LOOP: '1' });
+    run('H0', { CLAUDE_CODE_ENTRYPOINT: 'sdk-cli', PASSBATON_HEADLESS_AS_LOOP: '' });
+    expect(rows(dbPath).map(x => [x.session_id, x.run_origin])).toEqual([['H1', 'loop'], ['H0', 'unknown']]);
+  });
+});
+
 describe.skipIf(!built)('PB154-A Stop 이 실행 출처를 저장한다', () => {
   it('PASSBATON_ROLE=loop → loop · 미설정 → unknown', () => {
     const { ws, proj, dbPath } = workspace();

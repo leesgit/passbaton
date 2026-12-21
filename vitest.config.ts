@@ -14,7 +14,8 @@ export default defineConfig({
     pool: 'forks',
     // L-76 확장: 헤드리스 판별(CLAUDE_CODE_ENTRYPOINT=sdk-*)이 시험을 돌린 셸에서 새지 않게 — 자동 작업이
     // `claude -p` 안에서 시험을 돌려도 훅 자식은 대화 카드 기준으로 돈다. 헤드리스 시험은 자식 env 에 직접 넣는다.
-    env: { CLAUDE_CODE_ENTRYPOINT: '' },
+    // 같은 이유로 헤드리스→loop opt-in(PASSBATON_HEADLESS_AS_LOOP)도 셸에서 새지 않게 끈다.
+    env: { CLAUDE_CODE_ENTRYPOINT: '', PASSBATON_HEADLESS_AS_LOOP: '' },
     coverage: {
       provider: 'v8',
       reporter: ['text', 'json', 'html'],

@@ -136,6 +136,9 @@ excerpts of them first**, each with its line range and a content hash:
 - (v2.7.3+) **Run origin.** A loop (e.g. Ralph) exports `PASSBATON_ROLE=loop`; Stop stores it per row (`sessions.run_origin`).
   Only the exact value `loop` counts — unset or anything else is `unknown` (never assumed to be a conversation); old rows stay
   `unknown`. The origin is not part of duplicate suppression, so a re-delivered Stop is still one row.
+  (off by default) For runners that cannot pass `PASSBATON_ROLE`: with `PASSBATON_HEADLESS_AS_LOOP=1` (e.g. in the `env` block
+  of Claude Code `settings.json`), a headless run (`CLAUDE_CODE_ENTRYPOINT=sdk-*`, i.e. `claude -p`/SDK) whose `PASSBATON_ROLE`
+  is unset or empty counts as `loop`. An explicit `PASSBATON_ROLE` value is never overridden.
 - (v2.7.3+) **Conversation cards hide confirmed loop rows** from *Recent Sessions* (filtered in SQL before `LIMIT 3`, rows are never
   deleted); `unknown` rows stay and are tagged `[origin unknown]`. A loop session keeps the old behaviour.
   The same applies to the card's **📍 State** line: if the stored state links to a confirmed loop row, the card shows the newest

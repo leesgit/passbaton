@@ -14,10 +14,21 @@ export type RunOrigin = 'loop' | 'unknown';
 
 export const ORIGIN_ENV = 'PASSBATON_ROLE';
 
+/**
+ * ops-next (T261222-31e9d5 · 기본 꺼짐 opt-in): `PASSBATON_ROLE` 을 넘기지 않는 자동 실행기용.
+ * 이 값이 정확히 `1` 이고 **`PASSBATON_ROLE` 이 미설정·빈 값**이며 헤드리스(`isHeadless`)일 때만 loop 로 본다.
+ * 명시된 다른 값(`chat` · `Loop` …)은 덮지 않는다 — 명시가 추정보다 앞선다. opt-in 이 없으면 기존 계약 그대로.
+ * 한 번 켜 두려면 Claude Code settings.json 의 `env` 에 넣는다(훅이 상속한다).
+ */
+export const HEADLESS_AS_LOOP_ENV = 'PASSBATON_HEADLESS_AS_LOOP';
+
 /** 환경에서 이번 프로세스의 출처를 읽는다. 앞뒤 공백만 허용 — 대소문자는 엄격하다. */
 export function readRunOrigin(env: NodeJS.ProcessEnv = process.env): RunOrigin {
   const v = env[ORIGIN_ENV];
-  return typeof v === 'string' && v.trim() === 'loop' ? 'loop' : 'unknown';
+  if (typeof v === 'string' && v.trim() === 'loop') return 'loop';
+  const unset = v === undefined || v.trim() === '';
+  const optIn = env[HEADLESS_AS_LOOP_ENV]?.trim() === '1';
+  return unset && optIn && isHeadless(env) ? 'loop' : 'unknown';
 }
 
 /**
