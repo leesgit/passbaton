@@ -17,6 +17,7 @@ import { InjectLedger, sha12 } from '../utils/inject-ledger.js';
 import { traceResumeEvent, packageVersion } from '../utils/resume-event.js';
 import { fileURLToPath } from 'url';
 import { readTailLines, matchCompaction } from '../utils/compact-id.js';
+import { humanTurn } from '../utils/human-turn.js';
 import { handoverBeforeBoundary } from '../utils/handover.js';
 import { readRunOrigin, readTaskKey, readTaskId, readOpsTaskId, readTaskRole, readScope, isHeadless, isAutomatedRun, type RunOrigin } from '../utils/run-origin.js';
 import { viaWithBasis } from '../utils/summary-source.js';
@@ -1008,13 +1009,14 @@ function firstAskOfSession(db: Database.Database, project: string, sessionId: st
     } catch { /* session_id·user_intent 칸 없는 옛 DB */ }
   }
   for (const e of readTailLines(transcriptPath)) {
-    if (e.type !== 'user' || e.isMeta || e.isCompactSummary || e.isVisibleInTranscriptOnly) continue;
-    const c = e.message?.content;
-    const blocks: unknown[] = Array.isArray(c) ? c : [];
-    const text = typeof c === 'string' ? c
-      : blocks.map(b => (b && typeof b === 'object' && 'type' in b && b.type === 'text' && 'text' in b && typeof b.text === 'string' ? b.text : '')).join('\n');
-    if (!text.trim()) continue;   // 도구 결과만 든 줄
-    return askSignals(text);
+    if (e.type !== 'user') continue;
+    // T261222-ba9544: strip leading context wrappers (<system-reminder> with CLAUDE.md etc.) before reading the role line —
+    //   the host can prepend them to the first prompt, and the anchored role regex then missed `# 역할: X` (any role, e.g. system).
+    //   Meta/compaction lines, tool-result-only lines and harness notifications yield no text and are skipped.
+    const turn = humanTurn(e);
+    if (turn.uncertain) return null;
+    if (!turn.text.trim()) continue;
+    return askSignals(turn.text);
   }
   return null;
 }
