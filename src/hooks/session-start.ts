@@ -14,7 +14,8 @@ import { ensureSessionsDb } from '../db/bootstrap.js';
 import { revalidateDirective } from '../utils/directive.js';
 import { buildResumeCard, clampCardChars, type ResumeCard } from '../utils/resume-card.js';
 import { InjectLedger, sha12 } from '../utils/inject-ledger.js';
-import { traceResumeEvent } from '../utils/resume-event.js';
+import { traceResumeEvent, packageVersion } from '../utils/resume-event.js';
+import { fileURLToPath } from 'url';
 import { readTailLines, matchCompaction } from '../utils/compact-id.js';
 import { handoverBeforeBoundary } from '../utils/handover.js';
 import { readRunOrigin, readTaskKey, readTaskId, readOpsTaskId, readTaskRole, readScope, isHeadless, isAutomatedRun, type RunOrigin } from '../utils/run-origin.js';
@@ -22,6 +23,18 @@ import { viaWithBasis } from '../utils/summary-source.js';
 import { readRoutingDeclaration, releaseCommand, routedBlock, currentRoute, routeClearedBlock, isWorkspaceRootCwd, routeRowId, recordAttribution } from '../utils/routing.js';
 import { staleAge, directiveAge, freshAgo } from '../utils/db-age.js';
 import { hotFileLabels, mergeHotPaths } from '../utils/hot-files.js';
+
+/**
+ * Version + build stamp for the card footer, so an audit sample can tell which build produced the card.
+ * Build stamp = mtime of this compiled hook file (UTC, minute precision); omitted if unreadable.
+ */
+function buildLabel(): string {
+  let stamp = '';
+  try {
+    stamp = fs.statSync(fileURLToPath(import.meta.url)).mtime.toISOString().slice(0, 16).replace('T', ' ') + 'Z';
+  } catch { /* build stamp is best-effort */ }
+  return `passbaton ${packageVersion()}${stamp ? ` · build ${stamp}` : ''}`;
+}
 
 interface SessionInput {
   cwd?: string;
@@ -1973,7 +1986,7 @@ function renderFileEvidence(row: {
 
     db.close();
 
-    lines.push(led.add('footer', '---\n_Auto-injected by session-continuity v2. Use `session_end` when done._'));
+    lines.push(led.add('footer', `---\n_Auto-injected by session-continuity v2 (${buildLabel()}). Use \`session_end\` when done._`));
 
     return lines.join('\n');
   } catch (e) {
