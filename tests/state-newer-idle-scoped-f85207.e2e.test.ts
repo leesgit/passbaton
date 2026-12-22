@@ -84,5 +84,23 @@ describe.skipIf(!built)('T261222-f85207 범위 State 뒤의 같은 범위 파일
     ]);
     expect(stateLine(out)).toContain(WROTE);
     expect(out).not.toContain(NOTE);
+    expect(out).not.toContain('older than latest session');
+  });
+
+  // T261222-d8e130: 범위 State 도 같은 범위의 더 새 행(Recent 첫 줄)과 견줘 State 줄 끝에 낡음 꼬리표 · 다른 범위 행은 견주지 않는다
+  it('같은 범위의 더 새 행: State 줄 끝에 older than latest session (같은 범위 최신 기준)', () => {
+    const out = card([
+      { work: 'pbaudit #74 표본 10건을 읽고 판정만 적었습니다.', ts: '2026-12-22 05:17:00', scope: 'pbaudit', idle: true },
+      { work: 'pbaudit #75 표본 6건을 읽고 판정만 적었습니다.', ts: '2026-12-22 05:23:00', scope: 'pbaudit', idle: true },
+      { work: 'manager 가 다음 작업 2건을 골랐습니다(변경 없음).', ts: '2026-12-22 05:40:00', scope: 'manager', idle: true },
+    ]);
+    expect(stateLine(out).endsWith(' · older than latest session (11m))_')).toBe(true);
+  });
+
+  it('다른 범위 행만 더 새: 낡음 꼬리표 없음', () => {
+    const out = card([
+      { work: 'manager 가 다음 작업 2건을 골랐습니다(변경 없음).', ts: '2026-12-22 05:40:00', scope: 'manager', idle: true },
+    ]);
+    expect(out).not.toContain('older than latest session');
   });
 });

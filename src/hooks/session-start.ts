@@ -141,7 +141,8 @@ const CARD_CHARS = clampCardChars(process.env.PASSBATON_CARD_CHARS, 3200);
 // T261222-a68c50: sameRole = 이번 작업 역할(PASSBATON_TASK_ROLE)과 같은 역할로 적힌 기록
 // T261222-a9c15a: scoped = 같은 실행 범위(PASSBATON_SCOPE)로 적힌 기록
 // T261222-f85207: newerIdle = 키·범위·역할로 고른 State 보다 새 **같은 그룹** 행 중 파일 변경 없는 것의 수(그 행들은 State 를 덮지 않았다)
-type PickedState = { text: string; blockers: string | null; meta: string | null; via: string | null; src?: string; at?: string | null; own?: boolean; keyed?: boolean; sameRole?: boolean; scoped?: boolean; newerIdle?: number };
+type PickedState = { text: string; blockers: string | null; meta: string | null; via: string | null; src?: string; at?: string | null; own?: boolean; keyed?: boolean; sameRole?: boolean; scoped?: boolean; newerIdle?: number; groupNewestAt?: string | null };
+// T261222-d8e130: groupNewestAt = 키·범위·역할로 고른 State 의 **같은 그룹** 중 가장 새 행 시각 — State 줄의 낡음 꼬리표(olderThanLatest) 비교용
 
 /**
  * T261222-f85207 (pbaudit #74 · V2 10/10): 같은 그룹 행(최신순)에서 고른 행보다 앞(더 새)에 있는 행 수 —
@@ -537,7 +538,7 @@ function selectStateForTaskKey(db: Database.Database, project: string, key: stri
   const blockers = row.issues && row.issues.trim() !== '' && parse<unknown>(row.issues, undefined) === undefined ? row.issues : null;
   const when = row.timestamp ? `recorded ${row.timestamp.slice(0, 16)} (DB time)` : 'recorded ?';
   return { text: row.last_work, blockers, meta: `${when} · same task key (${key}) · written earlier by this task`,
-    via: viaWithBasis(row.summary_source, row.summary_basis), src: `sessions:${row.id}`, at: row.timestamp, keyed: true, newerIdle: countNewerIdle(mine, row) };
+    via: viaWithBasis(row.summary_source, row.summary_basis), src: `sessions:${row.id}`, at: row.timestamp, keyed: true, newerIdle: countNewerIdle(mine, row), groupNewestAt: mine[0]?.timestamp ?? null };
 }
 
 /** T261222-80fe73: 행의 파일 루트(workspace_writes[].root) 중 하나라도 다른 작업 사본(.ops-wt/<작업 ID 꼴 · ≠ taskId>)이면 true. 못 읽음 = false */
@@ -644,7 +645,7 @@ function selectStateForScope(db: Database.Database, project: string, scope: stri
   const blockers = row.issues && row.issues.trim() !== '' && parse<unknown>(row.issues, undefined) === undefined ? row.issues : null;
   const when = row.timestamp ? `recorded ${row.timestamp.slice(0, 16)} (DB time)` : 'recorded ?';
   return { text: row.last_work, blockers, meta: `${when} · same run scope (${scope}) · written by an earlier run of this scope`,
-    via: viaWithBasis(row.summary_source, row.summary_basis), src: `sessions:${row.id}`, at: row.timestamp, scoped: true, newerIdle: countNewerIdle(mine, row) };
+    via: viaWithBasis(row.summary_source, row.summary_basis), src: `sessions:${row.id}`, at: row.timestamp, scoped: true, newerIdle: countNewerIdle(mine, row), groupNewestAt: mine[0]?.timestamp ?? null };
 }
 
 /**
@@ -687,7 +688,7 @@ function selectStateForTaskRole(db: Database.Database, project: string, role: st
   const blockers = row.issues && row.issues.trim() !== '' && parse<unknown>(row.issues, undefined) === undefined ? row.issues : null;
   const when = row.timestamp ? `recorded ${row.timestamp.slice(0, 16)} (DB time)` : 'recorded ?';
   return { text: row.last_work, blockers, meta: `${when} · same role (${role}) · may be another task of the same role`,
-    via: viaWithBasis(row.summary_source, row.summary_basis), src: `sessions:${row.id}`, at: row.timestamp, sameRole: true, newerIdle: countNewerIdle(mine, row) };
+    via: viaWithBasis(row.summary_source, row.summary_basis), src: `sessions:${row.id}`, at: row.timestamp, sameRole: true, newerIdle: countNewerIdle(mine, row), groupNewestAt: mine[0]?.timestamp ?? null };
 }
 
 /**
@@ -1163,7 +1164,12 @@ function loadContext(dbPath: string, project: string, source?: string, projectPa
       //   이르면 meta 끝에 꼬리표. 아래 경고 줄들과 달리 늘 붙는다(경고 줄이 빠지거나 예산에 잘려도 같은 줄에서 보이게). 같거나 늦으면 없음
       // T261222-83e2af: 같은 키 State 는 다른 키 행이 더 새도 이 작업의 기록이 맞다 — 낡음 비교·「다른 작업」 경고를 하지 않는다
       // T261222-a68c50: 같은 역할 State 도 같다(더 새 행은 다른 역할의 기록)
-      const latestAt = picked.src !== 'none' && !picked.keyed && !picked.sameRole && !picked.scoped && picked.at ? newestRecentAt(db, readProject, stateOrigin, picked.text) : null;
+      // T261222-d8e130: 키·범위·역할 State 도 **같은 그룹**의 더 새 행(그 그룹의 Recent 첫 줄)과는 견준다 — 전엔 「일한 행 먼저」 로 고른 뒤
+      //   파일 변경 없는 같은 그룹 행이 더 새도 State 줄에 낡음 꼬리표가 없었다(아래 idleNote 만 · Recent 첫 줄 안내는 그 때문에 빠짐).
+      const grouped = picked.keyed || picked.sameRole || picked.scoped;
+      const latestAt = picked.src === 'none' || !picked.at ? null
+        : grouped ? picked.groupNewestAt ?? null
+        : newestRecentAt(db, readProject, stateOrigin, picked.text);
       const olderTag = latestAt && picked.at ? olderThanLatest(picked.at, latestAt) : null;
       // T261222-d47e11: 다른 요청(자동 작업 프롬프트)으로 적힌 State — 같은 줄에 그 요청 이름(⚠)을 적는다
       const recIntent = picked.src !== 'none' && !picked.own ? otherIntent(stateIntent(db, readProject, picked)) : null;
