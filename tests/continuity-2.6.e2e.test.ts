@@ -573,6 +573,8 @@ describe.skipIf(!built)('MCP 읽기 전용 모드 (PASSBATON_READONLY)', () => {
     expect(out.find(m => m.id === 1), `server answered tools/list (stderr: ${r.stderr?.slice(0, 300)})`).toBeTruthy();
     return out;
   }
+  /** 사람 세션 = 출처 신호 없음 — 시험을 loop/task 환경에서 돌려도 상속값이 섞이지 않게 비운다(readRunOrigin: 빈 값 = 미설정) */
+  const HUMAN: Record<string, string> = { PASSBATON_ROLE: '', PASSBATON_HEADLESS_AS_LOOP: '' };
   const memRow = (dbPath: string) => {
     const db = new Database(dbPath, { readonly: true });
     const r = db.prepare("SELECT access_count FROM memories WHERE content = '지형 청크 512 m 동결'").get() as { access_count: number };
@@ -634,12 +636,34 @@ describe.skipIf(!built)('MCP 읽기 전용 모드 (PASSBATON_READONLY)', () => {
     dir.run('반드시 31게임 묶음을 배포할 것', 'high', '반드시 31게임 묶음을 배포할 것', old);
     dir.run('절대 main 에 직접 푸시하지 마', 'high', '절대 main 에 직접 푸시하지 마', fresh);
     db.close();
-    const res = rpc(ws, {}, [{ name: 'session_start', arguments: { project: 'game' } }]);
+    const res = rpc(ws, HUMAN, [{ name: 'session_start', arguments: { project: 'game' } }]);
     const text = res.find(m => m.id === 2).result.content[0].text as string;
     const line = text.split('\n').find(l => l.startsWith('**Directives**: ')) ?? '';
     expect(line).toContain(`🔴 반드시 31게임 묶음을 배포할 것 _(recorded ${old.slice(0, 16)} (DB time) · ⚠ 11.0 days old — may be a finished one-off request)_`);
     expect(line).toContain(`🔴 절대 main 에 직접 푸시하지 마 _(recorded ${fresh.slice(0, 16)} (DB time))_`);
     expect(line).not.toMatch(/직접 푸시하지 마 _\(recorded [^)]*\(DB time\) · ⚠/);
+  });
+
+  it('T261222-33e466: PASSBATON_ROLE=loop·task 면 MCP session_start 에 사람 세션 Directives 없음 · 사람(신호 없음)은 그대로', () => {
+    const { ws, dbPath } = seeded();
+    const db = new Database(dbPath);
+    db.prepare("INSERT INTO user_directives (project, directive, priority, context, created_at) VALUES ('game', ?, 'high', ?, datetime('now'))")
+      .run('반드시 31게임 묶음을 배포할 것', '반드시 31게임 묶음을 배포할 것');
+    db.close();
+    const call = (env: Record<string, string>, compact: boolean) => {
+      const res = rpc(ws, env, [{ name: 'session_start', arguments: { project: 'game', compact } }]);
+      return res.find(m => m.id === 2).result.content[0].text as string;
+    };
+    for (const role of ['loop', 'task']) {
+      for (const compact of [true, false]) {
+        const text = call({ ...HUMAN, PASSBATON_ROLE: role }, compact);
+        expect(text, `${role} compact=${compact}`).not.toContain('31게임');
+        expect(text, `${role} compact=${compact}`).not.toContain('Directives');
+        expect(text, `${role} compact=${compact}`).not.toContain('"directives"');
+      }
+    }
+    expect(call(HUMAN, true)).toContain('**Directives**: 🔴 반드시 31게임 묶음을 배포할 것');
+    expect(call(HUMAN, false)).toContain('31게임');
   });
 
   it('DB 를 readonly 로 연다 — 스키마 보강(마이그레이션)도 하지 않는다', () => {

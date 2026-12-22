@@ -34,6 +34,7 @@ import { tokenizeQuery, buildFtsQuery } from './utils/tokenize.js';
 import { migrateSchema } from './db/migrate.js';
 import { buildResumeCard } from './utils/resume-card.js';
 import { staleAge } from './utils/db-age.js';
+import { readRunOrigin } from './utils/run-origin.js';
 import { writeActiveContext } from './utils/active-context.js';
 import { resolveWorkspaceRoot } from './utils/workspace.js';
 
@@ -932,7 +933,9 @@ async function handleTool(name: string, args: Record<string, unknown>): Promise<
 
         // 사용자 지시사항
         let directives: Array<{ directive: string; priority: string; created_at: string | null }> = [];
-        try {
+        // T261222-33e466: PASSBATON_ROLE=loop·task(자동 실행)에는 싣지 않는다 — session-start 훅 카드(loop-run·task-run)와 같은 계약.
+        //   사람 세션의 🔴 지시가 자동 작업에 이번 작업처럼 보였다. 사람 세션(신호 없음)은 그대로.
+        if (readRunOrigin() === 'unknown') try {
           directives = db.prepare(`
             SELECT directive, priority, created_at FROM user_directives
             WHERE project = ? ORDER BY priority DESC, created_at DESC LIMIT 10
