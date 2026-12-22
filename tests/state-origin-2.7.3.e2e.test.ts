@@ -260,6 +260,17 @@ describe.skipIf(!built)('PB156-100 verification ledger — 출처로 거르지 �
     const local = localTs(dbPath, RED[1].at).slice(0, 16);
     if (local !== '2026-10-23 04:00') expect(line).not.toContain(local);
   });
+
+  it('T261222-d3b28b: auto-task row names its source task ID and worktree; rows without a task ID stay unchanged', () => {
+    const { ws, proj, dbPath } = workspace();
+    const taskRow: Row = {
+      work: 'Added tests', origin: null, at: '2026-10-23 04:00:00', issues: 'tests not run locally',
+      coverage: JSON.stringify({ taskId: 'T261222-ba9544', checkout: 'T261222-ba9544' }),
+    };
+    seed(dbPath, [RED[0], taskRow], { state: RED[0].work, at: '2026-10-23 02:00:01' });
+    expect(ledgerLine(start(ws, proj))).toContain(
+      'a recent session recorded 2026-10-23 04:00 (DB time) (from task T261222-ba9544 · worktree T261222-ba9544) ended with issues left open');
+  });
 });
 
 describe.skipIf(!built)('PB156-300 옛 DB(2.7.2 · run_origin 칸 없음) — 첫 SessionStart 는 Stop 이전에도 오류 없음', () => {

@@ -344,6 +344,24 @@ function recentIntentText(intent: string | null | undefined): string | null {
 }
 
 /**
+ * T261222-d3b28b: source label for the verification-ledger (Heads up) row — `task <ID>` plus the checkout it was written in.
+ * Task ID comes from file_coverage.taskId, else the auto-task prompt's `작업 ID:` line, else a task-shaped worktree name.
+ * Null when no task ID is readable (human sessions keep the old line unchanged).
+ */
+function ledgerSource(r: { user_intent?: string | null; file_coverage?: string | null; workspace_writes?: string | null }): string | null {
+  let id: string | null = null;
+  try {
+    const cov: unknown = r.file_coverage ? JSON.parse(r.file_coverage) : null;
+    if (cov && typeof cov === 'object' && 'taskId' in cov && typeof cov.taskId === 'string' && cov.taskId.trim() !== '') id = cov.taskId.trim();
+  } catch { /* broken JSON — fall through */ }
+  if (!id && rowRole(r.user_intent)) id = /작업\s*ID\s*:\s*(T\d{6}-[0-9a-f]{6})/i.exec(r.user_intent ?? '')?.[1] ?? null;
+  const co = rowCheckoutWithRoots(r.file_coverage, r.workspace_writes);
+  if (!id && isTaskCheckout(co)) id = co;
+  if (!id) return null;
+  return co !== undefined ? `task ${id} · ${checkoutLabel(co)}` : `task ${id}`;
+}
+
+/**
  * T261222-18c8b0: 지시를 저장한 턴의 sessions 행 — user_directives 에는 세션 칸이 없다(스키마 그대로).
  * 저장 시각(created_at = 마지막으로 다시 말한 때) 뒤 12 시간 안의 행 중 **그 턴 요청(user_intent)에 지시 글이 든** 첫 행만 인정한다.
  * 글이 안 맞으면 null — 시각만으로 「이 세션」 이라고 추정하지 않는다.
@@ -1918,11 +1936,14 @@ function renderFileEvidence(row: {
     // or left issues open. Continuity of BUILD STATE, not just memory. (verificationLedger)
     try {
       if (isEnabled('verificationLedger', workspaceRoot) && tokenBudget > 15) {
+        // T261222-d3b28b: also read the row's task identity (optional columns) so the warning names its source task
+        const lcols = new Set((db.prepare('PRAGMA table_info(sessions)').all() as Array<{ name: string }>).map(c => c.name));
+        const extra = ['user_intent', 'file_coverage', 'workspace_writes'].filter(c => lcols.has(c));
         const recent = db.prepare(
-          `SELECT verification_result, issues, timestamp AS ts
+          `SELECT verification_result, issues, timestamp AS ts${extra.map(c => `, ${c}`).join('')}
            FROM sessions WHERE project = ?
            ORDER BY timestamp DESC LIMIT 3`
-        ).all(project) as Array<{ verification_result: string | null; issues: string | null; ts: string | null }>;
+        ).all(project) as Array<{ verification_result: string | null; issues: string | null; ts: string | null; user_intent?: string | null; file_coverage?: string | null; workspace_writes?: string | null }>;
         const redRe = /fail|error|❌|red|broken/i;
         const bad = recent.find(r =>
           (r.verification_result && redRe.test(r.verification_result)) ||
@@ -1936,7 +1957,8 @@ function renderFileEvidence(row: {
           //   카드에 「프로젝트 공용 검증 기록」 임을 밝힌다(대상·시점·결과는 그대로).
           // T261222-86bda5: 시각은 카드의 다른 줄(State·Recent·Directives)과 같은 DB 시각 — 전에는 현지 시각이라 한 카드에 두 기준이 섞였다
           const at = bad.ts ? `${dbTimeKey(bad.ts).slice(0, 16)} (DB time)` : '? (DB time)';
-          const warn = `\n⚠️ **Heads up** (project-wide verification record — sessions of every origin, loop runs included): a recent session recorded ${at} ended with ${why}. Check before building on top.`;
+          const src = ledgerSource(bad);
+          const warn = `\n⚠️ **Heads up** (project-wide verification record — sessions of every origin, loop runs included): a recent session recorded ${at}${src ? ` (from ${src})` : ''} ended with ${why}. Check before building on top.`;
           lines.push(led.add('verification-ledger', warn, `sessions@${bad.ts ?? '?'}`));
           tokenBudget -= estimateTokens(warn);
         }
