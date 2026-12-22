@@ -153,6 +153,30 @@ describe.skipIf(!built)('PB156-100 대화 카드의 State — 확인된 loop 기
     ]);
   });
 
+  it('현재 세션이 loop · active_context 가 역할이 적힌 비-loop 행과 연결 → 라벨 「다른 자동 작업 기록」 · 시각 · 역할 꼬리표 (T261222-525360)', () => {
+    const { ws, proj, dbPath } = workspace();
+    seed(dbPath, ROWS, { state: ROWS[1].work, at: '2026-10-23 02:00:01' });
+    const db = new Database(dbPath);
+    db.prepare("UPDATE sessions SET user_intent = '# 역할: developer' WHERE last_work = ?").run(ROWS[1].work);
+    db.close();
+    // 헤드리스 신호(ops-hub 가 돌린 vitest 등)가 있으면 이 행은 「다른 자동 작업」 으로 빠진다(none) — 명시 loop 경로만 본다
+    const saved = { e: process.env.CLAUDE_CODE_ENTRYPOINT, h: process.env.PASSBATON_HEADLESS };
+    delete process.env.CLAUDE_CODE_ENTRYPOINT;
+    delete process.env.PASSBATON_HEADLESS;
+    let out: string;
+    try { out = start(ws, proj, 'loop'); } finally {
+      if (saved.e !== undefined) process.env.CLAUDE_CODE_ENTRYPOINT = saved.e;
+      if (saved.h !== undefined) process.env.PASSBATON_HEADLESS = saved.h;
+    }
+    const s = stateLines(out);
+    expect(s).toHaveLength(1);
+    expect(s[0].startsWith('📍 **Record from another automated task (not this one)**')).toBe(true);
+    expect(s[0]).toContain(`: ${ROWS[1].work} _(`);
+    expect(s[0]).toContain('recorded 2026-10-23 02:00 (DB time) · origin unknown · written by an earlier run');
+    expect(s[0]).toContain('written by an automated task (role developer)');
+    expect(s[0]).not.toMatch(/^📍 \*\*State\*\*/);
+  });
+
   it('현재 세션이 loop · 어느 행과도 연결 안 된 active_context → origin unknown · 「이전 실행의 기록」 표시', () => {
     const { ws, proj, dbPath } = workspace();
     seed(dbPath, ROWS, { state: 'update_active_context 가 적은 상태 — 어느 세션 행과도 같지 않다', at: '2026-10-23 06:00:00' });
