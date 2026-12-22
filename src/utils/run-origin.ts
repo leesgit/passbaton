@@ -108,6 +108,20 @@ export function readTaskId(env: NodeJS.ProcessEnv = process.env): string | null 
 }
 
 /**
+ * T261222-aa1c1e (pbaudit #66 · 본체 cwd 자동 세션 12/14 에 사람 🔴 지시·다른 프로젝트 Key Memories): ops-hub 작업 세션의 작업 ID 를
+ * **한 경로로** 판별한다 — 환경변수 PASSBATON_TASK(본체 cwd 에서도 보인다 · SessionStart 훅은 첫 요청을 못 본다)가 먼저,
+ * 없으면 작업 사본 cwd(`.ops-wt/<작업 ID>` · T261222-e69621·b6f902 판별)의 작업 ID. 둘 다 없으면 null(사람 세션 · 기존 동작).
+ * 사람이 만든 `.ops-wt/feature-x` 는 작업 ID 꼴이 아니라 null.
+ */
+export function readOpsTaskId(env: NodeJS.ProcessEnv = process.env, cwd?: string | null): string | null {
+  const fromEnv = readTaskId(env);
+  if (fromEnv) return fromEnv;
+  if (typeof cwd !== 'string') return null;
+  const m = /[\\/]\.ops-wt[\\/](T\d{6}-[0-9a-f]{6})(?:[\\/]|$)/i.exec(cwd);
+  return m ? m[1] : null;
+}
+
+/**
  * T261222-a9c15a (L-74 재발 · 자동 작업 간 소속): 실행기가 넘기는 **실행 범위**(선택 · 예: pbaudit · manager).
  * 설정되면 Stop 훅이 sessions.file_coverage.scope 에 적고(스키마 변경 없음), SessionStart 는 State·Recent 를
  * 같은 범위로 적힌 행**만**으로 제한한다 — 다른 범위(다른 자동 작업)의 결론을 「마지막 상태」 로 싣지 않게.

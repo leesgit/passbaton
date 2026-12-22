@@ -17,7 +17,7 @@ import { InjectLedger, sha12 } from '../utils/inject-ledger.js';
 import { traceResumeEvent } from '../utils/resume-event.js';
 import { readTailLines, matchCompaction } from '../utils/compact-id.js';
 import { handoverBeforeBoundary } from '../utils/handover.js';
-import { readRunOrigin, readTaskKey, readTaskId, readTaskRole, readScope, isHeadless, type RunOrigin } from '../utils/run-origin.js';
+import { readRunOrigin, readTaskKey, readTaskId, readOpsTaskId, readTaskRole, readScope, isHeadless, type RunOrigin } from '../utils/run-origin.js';
 import { viaWithBasis } from '../utils/summary-source.js';
 import { readRoutingDeclaration, releaseCommand, routedBlock, currentRoute, routeClearedBlock, isWorkspaceRootCwd, routeRowId, recordAttribution } from '../utils/routing.js';
 import { staleAge } from '../utils/db-age.js';
@@ -1404,10 +1404,13 @@ function renderFileEvidence(row: {
     // T261222-aaa496 (원인 B): 실행기가 작업 신호(PASSBATON_TASK_KEY · PASSBATON_SCOPE · PASSBATON_TASK_ROLE)만 넘기고
     //   헤드리스·ROLE·작업 사본 신호가 없는 자동 작업 세션(본체 cwd)에도 오래된 사람 지시가 실렸다 — 그 신호도 자동 작업으로 본다.
     //   사람이 이 변수를 넣는 경우는 없다(실행기 전용 계약 · run-origin.ts). 신호 없는 사람 세션은 그대로.
+    // T261222-aa1c1e (pbaudit #66): ops-hub 작업 세션 판별을 한 경로로 — 작업 ID 환경변수(PASSBATON_TASK · 본체 cwd)와
+    //   작업 사본 cwd(.ops-wt/<작업 ID>)를 readOpsTaskId 하나로 본다. 아래 Key Memories 생략도 같은 값을 쓴다.
+    const opsTaskId = readOpsTaskId(process.env, hookCwd || process.cwd());
     const directiveSkip = isHeadless() ? 'headless-run'
       : runOrigin === 'task' ? 'task-run'
       : runOrigin === 'loop' ? 'loop-run'
-      : isTaskCheckout(here) ? 'task-checkout'
+      : opsTaskId || isTaskCheckout(here) ? 'task-checkout'
       : stateKey || stateScope || stateRoleEnv ? 'task-signal'
       : null;
     if (directiveSkip) {
@@ -1513,7 +1516,11 @@ function renderFileEvidence(row: {
     // P0 (2026-05-22): reference/observation 타입 + global(project=NULL) 메모리 포함
     //   사용자 pain: "서버 주소 기억할 때도 있고 못할 때도 있다"
     //   원인: SessionStart가 reference 타입 미포함 + project filter가 NULL 거름
-    if (tokenBudget > 80) try {
+    // T261222-aa1c1e (pbaudit #66 · 12/14): ops-hub 작업 세션(작업 ID 환경변수 · 작업 사본 cwd)에는 싣지 않는다 —
+    //   사람 세션에서 쌓인 다른 작업의 기억이 작업 카드에 실렸다. 정본은 작업 프롬프트. 신호 없는 사람 세션은 그대로.
+    if (opsTaskId) {
+      led.omit('memories', 'task-checkout', opsTaskId);
+    } else if (tokenBudget > 80) try {
       const memories = db.prepare(`
         SELECT content, memory_type, importance, created_at, access_count FROM memories
         -- 2.6.0: 전역(project NULL) 기억은 reference·preference 만. 실 DB 의 전역 10 개는
