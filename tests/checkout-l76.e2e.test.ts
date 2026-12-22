@@ -58,15 +58,18 @@ function seed(dbPath: string, rows: Row[], active: string) {
   db.close();
 }
 
-function hook(file: string, ws: string, home: string, payload: Record<string, unknown>): string {
+function hook(file: string, ws: string, home: string, payload: Record<string, unknown>, extraEnv: Record<string, string> = {}): string {
   const env: NodeJS.ProcessEnv = { ...process.env, WORKSPACE_ROOT: ws, HOME: home, USERPROFILE: home };
   delete env.PASSBATON_ROLE;
+  Object.assign(env, extraEnv);
   const r = spawnSync('node', [file], { input: JSON.stringify(payload), encoding: 'utf-8', env });
   expect(r.status, `${path.basename(file)} exit (stderr: ${r.stderr?.slice(0, 300)})`).toBe(0);
   expect(r.stderr ?? '').not.toMatch(/Error|SqliteError/);
   return r.stdout;
 }
 const start = (ws: string, home: string, cwd: string) => hook(SESSION_START, ws, home, { cwd, session_id: 'S', source: 'startup' });
+// T261222-80fe73: 작업 ID 꼴 작업 사본 cwd 는 신호가 없어도 같은 작업 기록만 싣는다 — 다른 작업 사본 행의 라벨·접기 계약은 명시 loop 경로로 시험한다
+const startLoop = (ws: string, home: string, cwd: string) => hook(SESSION_START, ws, home, { cwd, session_id: 'S', source: 'startup' }, { PASSBATON_ROLE: 'loop' });
 const stateLine = (out: string) => out.split(/\r?\n/).find(l => l.includes('📍')) ?? '';
 const recentLines = (out: string) => {
   const ls = out.split(/\r?\n/);
@@ -188,13 +191,39 @@ describe.skipIf(!built)('T261222-03b10b 다른 작업 사본 행 표시', () => 
   const MY_WORK = '이번 작업 사본 — 타일 캐시 만료 조건을 고쳤습니다';
   const OTHER_WORK = '다른 작업 사본 — 알림 묶음 전송 간격을 바꿨습니다';
 
-  it('같은 cwd 행: State·Recent 첫 행 = 이 작업 사본 · other task 표시 없음 · 다른 작업 행만 표시', () => {
+  // T261222-80fe73 (f66f4f5b): 신호 없는 작업 사본 cwd = 같은 작업 기록만 — 다른 작업 사본 행은 줄 대신 건수 한 줄
+  it('신호 없음 · 같은 cwd 행: State·Recent = 이 작업 사본 기록만 · 다른 작업 행은 건수만', () => {
     const { ws, wt, home, dbPath } = workspace(ME);
     seed(dbPath, [
       { work: MY_WORK, at: '2026-12-22 01:00:00', checkout: ME },
       { work: OTHER_WORK, at: '2026-12-22 02:00:00', checkout: OTHER },
     ], OTHER_WORK);
     const out = start(ws, home, wt);
+    expect(stateLine(out)).toContain(MY_WORK);
+    expect(stateLine(out)).toContain(`same task ID (${ME})`);
+    const r = recentLines(out);
+    expect(r).toHaveLength(1);
+    expect(r[0]).toContain(MY_WORK);
+    expect(out).not.toContain(OTHER_WORK);
+    expect(out).toContain('다른 자동 작업 1건(표시 안 함)');
+  });
+
+  it('신호 없음 · 이 작업 사본 기록이 없으면 State none · 다른 작업 결론 없음', () => {
+    const { ws, wt, home, dbPath } = workspace(ME);
+    seed(dbPath, [{ work: OTHER_WORK, at: '2026-12-22 02:00:00', checkout: OTHER }], OTHER_WORK);
+    const out = start(ws, home, wt);
+    expect(stateLine(out)).toMatch(/: none\b/);
+    expect(stateLine(out)).toContain(`no record of this task (${ME})`);
+    expect(out).not.toContain(OTHER_WORK);
+  });
+
+  it('loop · 같은 cwd 행: State·Recent 첫 행 = 이 작업 사본 · other task 표시 없음 · 다른 작업 행만 표시', () => {
+    const { ws, wt, home, dbPath } = workspace(ME);
+    seed(dbPath, [
+      { work: MY_WORK, at: '2026-12-22 01:00:00', checkout: ME },
+      { work: OTHER_WORK, at: '2026-12-22 02:00:00', checkout: OTHER },
+    ], OTHER_WORK);
+    const out = startLoop(ws, home, wt);
     const s = stateLine(out);
     expect(s).toContain(MY_WORK);
     expect(s).toContain(`this checkout (worktree ${ME})`);
@@ -210,10 +239,10 @@ describe.skipIf(!built)('T261222-03b10b 다른 작업 사본 행 표시', () => 
     expect(r[1]).toContain(`[other checkout: worktree ${OTHER} · other task]`);
   });
 
-  it('다른 cwd 행: 이 작업 사본 기록이 없으면 State·Recent 첫 행에 작업 ID + other task', () => {
+  it('loop · 다른 cwd 행: 이 작업 사본 기록이 없으면 State·Recent 첫 행에 작업 ID + other task', () => {
     const { ws, wt, home, dbPath } = workspace(ME);
     seed(dbPath, [{ work: OTHER_WORK, at: '2026-12-22 02:00:00', checkout: OTHER }], OTHER_WORK);
-    const out = start(ws, home, wt);
+    const out = startLoop(ws, home, wt);
     const s = stateLine(out);
     expect(s).toContain(OTHER_WORK);
     expect(s).toContain(`⚠ not from this checkout (worktree ${ME}) — written in worktree ${OTHER} (other task)`);
@@ -240,7 +269,7 @@ describe.skipIf(!built)('T261222-03b10b 다른 작업 사본 행 표시', () => 
       { work: DUP[2], at: '2026-12-22 03:00:00', checkout: OTHER },
       { work: MY_WORK, at: '2026-12-22 00:00:00', checkout: ME },
     ], MY_WORK);
-    const r = recentLines(start(ws, home, wt));
+    const r = recentLines(startLoop(ws, home, wt));
     expect(r).toHaveLength(3);
     expect(r[0]).toContain(MY_WORK);
     expect(r[0]).not.toContain('(×');
@@ -261,7 +290,7 @@ describe.skipIf(!built)('T261222-03b10b 다른 작업 사본 행 표시', () => 
       { work: NEAR, at: '2026-12-22 02:00:00', checkout: OTHER },
       { work: MID, at: '2026-12-22 03:00:00', checkout: OTHER },
     ], MY_WORK);
-    const r = recentLines(start(ws, home, wt));
+    const r = recentLines(startLoop(ws, home, wt));
     expect(r).toHaveLength(3);
     expect(r[0]).toContain('(same text as State above)');
     expect(r[1]).toContain(MID);
@@ -273,7 +302,7 @@ describe.skipIf(!built)('T261222-03b10b 다른 작업 사본 행 표시', () => 
   it('작업 ID 꼴이 아닌 워크트리 이름은 other task 라고 하지 않는다', () => {
     const { ws, wt, home, dbPath } = workspace(ME);
     seed(dbPath, [{ work: OTHER_WORK, at: '2026-12-22 02:00:00', checkout: 'feature-x' }], OTHER_WORK);
-    const out = start(ws, home, wt);
+    const out = startLoop(ws, home, wt);
     expect(stateLine(out)).toContain('written in worktree feature-x;');
     const r = recentLines(out);
     expect(r[0]).toContain('[other checkout: worktree feature-x]');

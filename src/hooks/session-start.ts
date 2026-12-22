@@ -528,9 +528,26 @@ function selectStateForTaskKey(db: Database.Database, project: string, key: stri
     via: viaWithBasis(row.summary_source, row.summary_basis), src: `sessions:${row.id}`, at: row.timestamp, keyed: true };
 }
 
+/** T261222-80fe73: 행의 파일 루트(workspace_writes[].root) 중 하나라도 다른 작업 사본(.ops-wt/<작업 ID 꼴 · ≠ taskId>)이면 true. 못 읽음 = false */
+function rowRootsInOtherTask(workspaceWrites: string | null | undefined, taskId: string): boolean {
+  if (!workspaceWrites) return false;
+  try {
+    const groups: unknown = JSON.parse(workspaceWrites);
+    if (!Array.isArray(groups)) return false;
+    return groups.some(g => {
+      const wt = g && typeof g === 'object' && 'root' in g && typeof g.root === 'string' ? opsWtName(g.root) : undefined;
+      return isTaskCheckout(wt) && wt.toLowerCase() !== taskId.toLowerCase();
+    });
+  } catch {
+    return false;
+  }
+}
+
 /** T261222-7b332d: 행이 이 작업 ID 의 기록인가 — file_coverage.taskId(Stop 훅이 PASSBATON_TASK 로 적는다) 또는 작업 사본 체크아웃(.ops-wt/<작업 ID>) */
 function rowIsTask(r: { file_coverage?: string | null; workspace_writes?: string | null }, taskId: string): boolean {
   if (!r.file_coverage && !r.workspace_writes) return false;
+  // T261222-80fe73 (f66f4f5b): 파일 루트가 **다른 작업 사본**(.ops-wt/<다른 작업 ID>)을 가리키면 칸(taskId·checkout)이 맞아도 이 작업 기록이 아니다
+  if (rowRootsInOtherTask(r.workspace_writes, taskId)) return false;
   try {
     const cov: unknown = r.file_coverage ? JSON.parse(r.file_coverage) : null;
     if (cov && typeof cov === 'object' && 'taskId' in cov && typeof cov.taskId === 'string') return cov.taskId.toLowerCase() === taskId.toLowerCase();
@@ -971,8 +988,10 @@ function loadContext(dbPath: string, project: string, source?: string, projectPa
     // T261222-ea700c (L-74 재발 · pbaudit #68 10/10 V2): ops-hub 는 PASSBATON_TASK 를 안 넘기는 실행이 있다 — 그때 작업 사본 cwd
     //   (.ops-wt/<작업 ID>)의 헤드리스·task 실행은 기존 경로(active_context·다른 작업 행)로 떨어져 다른 작업 결론이 「📍 State」·
     //   Recent 에 꼬리표 없이 실렸다. 다른 작업 신호(키·범위·역할)가 없으면 cwd 의 작업 ID 로 같은 작업 기록만 싣는다(Directives 판별과
-    //   같은 readOpsTaskId). 신호 없는 비헤드리스(대화·loop 추정) 카드는 기존 라벨 경로 그대로(e69621 계약). 기록은 그대로 · 노출만.
-    const cwdTaskId = (isHeadless() || runOrigin === 'task') && !readTaskKey() && !readScope() && !readTaskRole()
+    //   같은 readOpsTaskId). 기록은 그대로 · 노출만.
+    // T261222-80fe73 (f66f4f5b · 974cf8 세션이 b6a886 State 를 받음): 헤드리스·task 신호가 없어도 작업 사본 cwd 면 같은 작업 기록만 —
+    //   `.ops-wt/<작업 ID>` 이름은 ops-hub 만 만든다. 명시 loop(PASSBATON_ROLE=loop)는 기존 경로 그대로(874043 라벨).
+    const cwdTaskId = runOrigin !== 'loop' && !readTaskKey() && !readScope() && !readTaskRole()
       ? readOpsTaskId({}, hookCwd || process.cwd()) : null;
     // T261222-be9249 (채점 #69 · 다른 작업 State 12/12): 본체 cwd 에서 환경변수 없이 도는 ops-hub 세션(ops.db 의 세션 ID 로만 판별 ·
     //   T261222-2cd2e0)은 Directives 만 빠지고 State·Recent 는 다른 작업 기록을 그대로 실었다 — 같은 작업 ID 로 한정한다.

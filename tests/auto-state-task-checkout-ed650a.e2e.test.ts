@@ -91,14 +91,18 @@ describe.skipIf(!built)('T261222-ed650a 신호 없는 자동 작업 — 다른 �
     expect(stateLine(card('main', 'feature-x', 'human'))).toMatch(/^📍 \*\*State\*\*: /);
   });
 
-  it('작업 사본 cwd · 신호 없음 · 다른 작업 사본 developer A 결론 → 다른 작업·역할 꼬리표', () => {
-    const s = stateLine(card('wt', 'T261222-bbbbbb', 'dev'));
-    expect(s).toContain('⚠ not from this checkout (worktree T261222-bbbbbb) — written in worktree T261222-aaaaaa (other task) by another automated task (role developer)');
+  // T261222-80fe73 (f66f4f5b): 작업 사본 cwd 는 신호가 없어도 같은 작업 기록만 — 다른 작업 결론은 꼬리표로 싣지 않고 뺀다
+  it('작업 사본 cwd · 신호 없음 · 다른 작업 사본 developer A 결론 → State none · A 결론 없음', () => {
+    const out = card('wt', 'T261222-bbbbbb', 'dev');
+    expect(stateLine(out)).toMatch(/: none\b/);
+    expect(stateLine(out)).toContain('no record of this task (T261222-bbbbbb)');
+    expect(out).not.toContain(A_DEV);
   });
 
-  it('작업 사본 cwd · 신호 없음 · 본체 manager A 결론 → 역할 꼬리표', () => {
-    const s = stateLine(card('wt', 'T261222-bbbbbb', 'mgr'));
-    expect(s).toContain('by another automated task (role manager)');
+  it('작업 사본 cwd · 신호 없음 · 본체 manager A 결론 → State none · A 결론 없음', () => {
+    const out = card('wt', 'T261222-bbbbbb', 'mgr');
+    expect(stateLine(out)).toMatch(/: none\b/);
+    expect(out).not.toContain(A_MGR);
   });
 
   it('사람 세션 회귀 없음: 본체 cwd · 역할 없는 기록 → 기존 「State」 그대로 · 꼬리표 없음', () => {

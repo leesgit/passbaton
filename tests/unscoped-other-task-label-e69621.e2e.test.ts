@@ -56,12 +56,13 @@ function card(where: 'main' | 'wt', checkout: string | null): string {
 const stateLine = (out: string) => out.split(/\r?\n/).find(l => l.includes('📍')) ?? '';
 
 describe.skipIf(!built)('T261222-e69621 신호 없는 카드 · 다른 작업 사본 State → 라벨에 작업 ID', () => {
-  it('작업 사본 cwd · 다른 작업 사본 행(역할 없음) → 라벨 + 복창 금지 줄', () => {
+  // T261222-80fe73 (f66f4f5b): 작업 사본 cwd 는 신호가 없어도 같은 작업 기록만 — 다른 작업 사본 행은 라벨로 싣지 않고 뺀다(State none)
+  it('작업 사본 cwd · 다른 작업 사본 행(역할 없음) → State none · 그 결론 없음', () => {
     const out = card('wt', 'T261222-aaaaaa');
     const line = stateLine(out);
-    expect(line).toContain(WORK);
-    expect(line.startsWith('📍 **Record from another automated task (task T261222-aaaaaa)**')).toBe(true);
-    expect(out).toContain(RECHECK);
+    expect(line).toMatch(/: none\b/);
+    expect(line).toContain('no record of this task (T261222-bbbbbb)');
+    expect(out).not.toContain(WORK);
   });
 
   it('본체 cwd · 다른 작업 사본 행(역할 없음) → 같은 라벨', () => {
