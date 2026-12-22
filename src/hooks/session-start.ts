@@ -277,6 +277,20 @@ function rowRole(intent: string | null | undefined): string | null {
 }
 
 /**
+ * T261222-d47e11 (루트 카드 11 건 · State 가 origin unknown 만): 행 요청(user_intent)이 자동 작업 프롬프트(역할 줄)면
+ * 그 요청의 짧은 이름 — 역할 · 작업 ID(`작업 ID: T…`) · 제목(`제목: …`) 중 읽히는 것만. 역할 없는 요청(사람 대화)은 null(추정하지 않는다).
+ * user_intent 는 250 자로 잘려 저장되므로 작업 ID·제목이 없을 수 있다 — 그때는 역할만.
+ */
+function intentLabel(intent: string | null | undefined): string | null {
+  const role = rowRole(intent);
+  if (!intent || !role) return null;
+  const id = /작업\s*ID\s*:\s*(T\d{6}-[0-9a-f]{6})/i.exec(intent)?.[1] ?? null;
+  const rawTitle = /(?:^|\n)\s*[-*]?\s*제목\s*:\s*([^\r\n]+)/.exec(intent)?.[1]?.trim() ?? '';
+  const title = rawTitle ? (rawTitle.length > 80 ? `${rawTitle.slice(0, 80)}…` : rawTitle) : null;
+  return [`role ${role}`, id ? `task ${id}` : null, title ? `"${title}"` : null].filter(Boolean).join(' · ');
+}
+
+/**
  * T261222-18c8b0: 지시를 저장한 턴의 sessions 행 — user_directives 에는 세션 칸이 없다(스키마 그대로).
  * 저장 시각(created_at = 마지막으로 다시 말한 때) 뒤 12 시간 안의 행 중 **그 턴 요청(user_intent)에 지시 글이 든** 첫 행만 인정한다.
  * 글이 안 맞으면 null — 시각만으로 「이 세션」 이라고 추정하지 않는다.
@@ -726,6 +740,11 @@ function loopConclusionWithheld(db: Database.Database, project: string, thisOrig
 
 /** T261222-e30ed3: stateCheckout 과 같은 행을 찾아 그 행의 역할(rowRole) — 칸 없는 옛 DB·못 찾음 = null */
 function stateRole(db: Database.Database, project: string, base: PickedState): string | null {
+  return rowRole(stateIntent(db, project, base));
+}
+
+/** T261222-d47e11: stateRole 과 같은 행의 요청 글(user_intent) — 칸 없는 옛 DB·못 찾음 = null */
+function stateIntent(db: Database.Database, project: string, base: PickedState): string | null {
   try {
     const cols = new Set((db.prepare('PRAGMA table_info(sessions)').all() as Array<{ name: string }>).map(c => c.name));
     if (!cols.has('user_intent')) return null;
@@ -733,7 +752,7 @@ function stateRole(db: Database.Database, project: string, base: PickedState): s
       ? db.prepare('SELECT user_intent FROM sessions WHERE id = ?').get(Number(base.src.slice(9)))
       : db.prepare('SELECT user_intent FROM sessions WHERE project = ? AND last_work = ? ORDER BY timestamp DESC, id DESC LIMIT 1').get(project, base.text)) as
       { user_intent: string | null } | undefined;
-    return rowRole(r?.user_intent);
+    return r?.user_intent ?? null;
   } catch {
     return null;
   }
@@ -880,6 +899,21 @@ function loadContext(dbPath: string, project: string, source?: string, projectPa
       selectStateForCheckout(db, readProject, stateOrigin, here, sessionId ?? null)));
     // T261222-22ad07: 실제로 카드에 실린 State 글 — Recent 에서 같은 글을 다시 적지 않게(아래 Recent 참고)
     let shownStateText: string | null = null;
+    // T261222-d47e11: 작업 키·범위·역할 신호가 없어 거르지 못한 State·Recent 엔 그 기록의 요청 이름(intentLabel)을 붙인다 —
+    //   이번 세션(같은 세션 ID)이 앞서 적은 요청과 같은 이름이면 붙이지 않는다. 기록은 그대로 · 노출만.
+    const unscoped = !stateKey && !stateScope && !stateRoleEnv;
+    let ownIntent: string | null = null;
+    if (unscoped && sessionId) {
+      try {
+        const r = db.prepare('SELECT user_intent FROM sessions WHERE project = ? AND session_id = ? AND user_intent IS NOT NULL ORDER BY timestamp DESC, id DESC LIMIT 1')
+          .get(readProject, sessionId) as { user_intent: string | null } | undefined;
+        ownIntent = intentLabel(r?.user_intent);
+      } catch { /* session_id·user_intent 칸 없는 옛 DB */ }
+    }
+    const otherIntent = (intent: string | null | undefined): string | null => {
+      const label = unscoped ? intentLabel(intent) : null;
+      return label && label !== ownIntent ? label : null;
+    };
     if (picked) {
       // 카드가 있으면 State 는 「마지막으로 기록된 것」일 뿐이다 — 정본은 카드 쪽이다.
       // 컴팩션 직후라도 이 값은 마지막 Stop 이 적은 것이지 컴팩션이 만든 것이 아니다(2.6.1).
@@ -930,7 +964,10 @@ function loadContext(dbPath: string, project: string, source?: string, projectPa
       // T261222-a68c50: 같은 역할 State 도 같다(더 새 행은 다른 역할의 기록)
       const latestAt = picked.src !== 'none' && !picked.keyed && !picked.sameRole && !picked.scoped && picked.at ? newestRecentAt(db, readProject, stateOrigin, picked.text) : null;
       const olderTag = latestAt && picked.at ? olderThanLatest(picked.at, latestAt) : null;
-      const tail = [readProject !== project ? `routed project ${readProject}` : null, picked.via, picked.meta, olderTag].filter(Boolean).join(' · ');
+      // T261222-d47e11: 다른 요청(자동 작업 프롬프트)으로 적힌 State — 같은 줄에 그 요청 이름(⚠)을 적는다
+      const recIntent = picked.src !== 'none' && !picked.own ? otherIntent(stateIntent(db, readProject, picked)) : null;
+      const intentTag = recIntent ? `⚠ written for another request — intent: ${recIntent}` : null;
+      const tail = [readProject !== project ? `routed project ${readProject}` : null, picked.via, picked.meta, olderTag, intentTag].filter(Boolean).join(' · ');
       // L-74: 24 시간 넘게 낡았으면 글로 적는다 — 시각만 찍어 두면 읽는 쪽이 지금과 비교해야 한다
       const age = staleAge(picked.at, Date.now());
       const stale = age ? `\n⚠ **Stale** — this record is ${age}; it may be from an earlier, different block of work. Check the repo before acting on it.` : '';
@@ -1198,11 +1235,15 @@ function renderFileEvidence(row: {
         const rowCo = hasEvidence ? rowCheckoutWithRoots(session.file_coverage, session.workspace_writes) : undefined;
         const otherCheckout = byCheckout ? rowCo !== here : here === null && typeof rowCo === 'string';
         const role = hasEvidence ? rowRole(session.user_intent) : null;
+        // T261222-d47e11: 역할은 아래 꼬리표가 이미 적는다 — 다른 요청이면 작업 ID·제목(읽히는 것만)을 덧붙인다
+        const recIntent = hasEvidence ? otherIntent(session.user_intent) : null;
+        const intentExtra = recIntent && role ? recIntent.slice(`role ${role}`.length).replace(/^ · /, '') : '';
         const tag = (markUnknown && session.run_origin !== 'loop' ? (session.run_origin === 'task' ? ' [origin task]' : ' [origin unknown]') : '')
           // T261222-03b10b: 다른 .ops-wt 작업 사본(작업 ID 이름)이면 다른 작업이라고 덧붙인다
           + (otherCheckout ? ` [other checkout: ${checkoutLabel(rowCo)}${isTaskCheckout(rowCo) ? ' · other task' : ''}]` : '')
           // T261222-e30ed3: 요청 첫 줄이 `역할: <role>` 인 행(자동 작업 프롬프트)은 역할을 적는다 — 같은 체크아웃이라도 다른 역할의 작업일 수 있다
           + (role ? ` [automated task · role ${role}]` : '')
+          + (intentExtra ? ` [other request: ${intentExtra}]` : '')
           // T261222-83e2af: 작업 키가 다르거나 없는 행 — 이번 작업의 기록이 아니다
           + (keyScoped && !sameKey(session) ? ' [other task]' : '')
           // T261222-a68c50: 이번 작업 역할과 다른 역할·역할 없는 행 — 이번 작업의 마지막 기록이 아니다
