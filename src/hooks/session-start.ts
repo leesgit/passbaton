@@ -296,7 +296,8 @@ function intentLabel(intent: string | null | undefined): string | null {
   const role = rowRole(intent);
   if (!intent || !role) return null;
   const id = /작업\s*ID\s*:\s*(T\d{6}-[0-9a-f]{6})/i.exec(intent)?.[1] ?? null;
-  const rawTitle = /(?:^|\n)\s*[-*]?\s*제목\s*:\s*([^\r\n]+)/.exec(intent)?.[1]?.trim() ?? '';
+  // T261222-677a75: 새 저장 꼴은 한 줄(`역할: … · 작업 ID: … · 제목: …`) — ` · ` 뒤의 제목도 읽는다
+  const rawTitle = /(?:^|\n|·)\s*[-*]?\s*제목\s*:\s*([^\r\n]+)/.exec(intent)?.[1]?.trim() ?? '';
   const title = rawTitle ? (rawTitle.length > 80 ? `${rawTitle.slice(0, 80)}…` : rawTitle) : null;
   return [`role ${role}`, id ? `task ${id}` : null, title ? `"${title}"` : null].filter(Boolean).join(' · ');
 }

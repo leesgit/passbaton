@@ -28,6 +28,7 @@ import { acquireStopLock } from '../utils/stop-lock.js';
 import type { SummarySource } from '../utils/summary-source.js';
 import { pickSummary, type SummaryBasis } from '../utils/summary-pick.js';
 import { humanTurn, requestLine } from '../utils/human-turn.js';
+import { taskIntentLine } from '../utils/task-intent.js';
 import { writesSince, findWorktreeRoot, readHead, MAX_ROOTS, type RootWrites } from '../utils/worktree.js';
 import { readWorkspaceDeclaration, scanArtifacts, countDeclaredRoots } from '../utils/workspace-config.js';
 
@@ -448,8 +449,10 @@ async function parseTranscriptSinglePass(transcriptPath: string): Promise<Transc
             const planMatch = text.match(/^Implement the following plan:\s*\n+#\s*(.+)/);
             const cleaned = planMatch
               ? planMatch[1].trim().slice(0, 100)
+              // T261222-677a75: 자동 작업 프롬프트(첫 줄 `역할:`)는 첫 줄 대신 작업 ID·제목 줄 — 사람 요청은 아래 그대로
+              : taskIntentLine(requestLine(text)) ??
               // 요약 줄은 봉투 블록 밖의 사람 글을 우선한다(인용 + 질문이면 질문) — reply-144 PB144-02
-              : stripMarkdown(requestLine(text).split('\n')[0].trim()).slice(0, 100);
+                stripMarkdown(requestLine(text).split('\n')[0].trim()).slice(0, 100);
 
             if (cleaned && cleaned.length >= 3) {
               if (!result.userRequests.firstRequest) result.userRequests.firstRequest = cleaned;
