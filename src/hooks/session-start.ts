@@ -811,6 +811,38 @@ function stateIntent(db: Database.Database, project: string, base: PickedState):
   }
 }
 
+/**
+ * T261222-2cd2e0 (pbaudit #68 · 루트 표본 7/7 에 사람 Directive): ops-hub 실행기(core/runner.py)는 본체 cwd 자동 세션에
+ *   PASSBATON_* 환경변수를 넘기지 않는다 — 대신 실행 전에 tasks.session_id 를 ops.db 에 적고 `--session-id`/`--resume` 로 같은 값을 준다.
+ *   훅의 session_id 가 그 표에 있으면 그 작업 ID. 읽기 전용 · 못 찾거나 못 읽으면 null(사람 세션 · 기존 동작).
+ *   ops.db 위치: OPS_DATA(실행기와 같은 변수 · 자식 프로세스가 물려받는다) 또는 cwd 와 그 위 폴더의 apps/ops-hub/data/ops.db.
+ */
+function opsTaskIdBySession(cwd: string, sessionId: string | null | undefined, env: NodeJS.ProcessEnv = process.env): string | null {
+  if (!sessionId || !/^[0-9a-f-]{36}$/i.test(sessionId)) return null;
+  const files: string[] = [];
+  const opsData = env.OPS_DATA?.trim();
+  if (opsData) files.push(path.join(opsData, 'ops.db'));
+  let dir = path.resolve(cwd);
+  for (let i = 0; i < 4; i++) {
+    files.push(path.join(dir, 'apps', 'ops-hub', 'data', 'ops.db'));
+    const up = path.dirname(dir);
+    if (up === dir) break;
+    dir = up;
+  }
+  for (const f of files) {
+    if (!fs.existsSync(f)) continue;
+    let ops: Database.Database | null = null;
+    try {
+      ops = new Database(f, { readonly: true, fileMustExist: true, timeout: 2000 });
+      const row: unknown = ops.prepare('SELECT id FROM tasks WHERE session_id = ? LIMIT 1').get(sessionId);
+      if (row && typeof row === 'object' && 'id' in row && typeof row.id === 'string' && row.id) return row.id;
+    } catch { /* 표 없음·잠김 — 다음 후보 */ } finally {
+      try { ops?.close(); } catch { /* ignore */ }
+    }
+  }
+  return null;
+}
+
 // 2.8 (PB170-100 N3): 카드 조각의 원천 식별 — 원천마다 경로@sha1(못 읽었으면 결과)
 const cardIds = (c: ResumeCard) => c.items.map(i => `${i.path}@${i.sha ?? i.outcome}`).join(',');
 
@@ -1406,10 +1438,14 @@ function renderFileEvidence(row: {
     //   사람이 이 변수를 넣는 경우는 없다(실행기 전용 계약 · run-origin.ts). 신호 없는 사람 세션은 그대로.
     // T261222-aa1c1e (pbaudit #66): ops-hub 작업 세션 판별을 한 경로로 — 작업 ID 환경변수(PASSBATON_TASK · 본체 cwd)와
     //   작업 사본 cwd(.ops-wt/<작업 ID>)를 readOpsTaskId 하나로 본다. 아래 Key Memories 생략도 같은 값을 쓴다.
-    const opsTaskId = readOpsTaskId(process.env, hookCwd || process.cwd());
+    // T261222-2cd2e0 (pbaudit #68 · 루트 표본 7/7): 실행기는 본체 cwd 세션에 그 환경변수를 넘기지 않는다 — ops.db 의 세션 ID 로도 본다.
+    const envTaskId = readOpsTaskId(process.env, hookCwd || process.cwd());
+    const sessionTaskId = envTaskId ? null : opsTaskIdBySession(hookCwd || process.cwd(), sessionId);
+    const opsTaskId = envTaskId ?? sessionTaskId;
     const directiveSkip = isHeadless() ? 'headless-run'
       : runOrigin === 'task' ? 'task-run'
       : runOrigin === 'loop' ? 'loop-run'
+      : sessionTaskId ? 'ops-session'
       : opsTaskId || isTaskCheckout(here) ? 'task-checkout'
       : stateKey || stateScope || stateRoleEnv ? 'task-signal'
       : null;
