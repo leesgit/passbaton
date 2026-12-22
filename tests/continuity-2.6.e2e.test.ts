@@ -607,6 +607,24 @@ describe.skipIf(!built)('MCP 읽기 전용 모드 (PASSBATON_READONLY)', () => {
     expect(memRow(dbPath)).toBeGreaterThan(0);
   });
 
+  it('T261222-696d16: MCP session_start(compact) Directives 에도 기록일 · 24 시간 넘게 낡은 것만 경과일', () => {
+    const { ws, dbPath } = seeded();
+    const db = new Database(dbPath);
+    const iso = (msAgo: number) => new Date(Date.now() - msAgo).toISOString().slice(0, 19).replace('T', ' ');
+    const dir = db.prepare("INSERT INTO user_directives (project, directive, priority, context, created_at) VALUES ('game', ?, ?, ?, ?)");
+    const old = iso(11 * 86_400_000);
+    const fresh = iso(3_600_000);
+    dir.run('반드시 31게임 묶음을 배포할 것', 'high', '반드시 31게임 묶음을 배포할 것', old);
+    dir.run('절대 main 에 직접 푸시하지 마', 'high', '절대 main 에 직접 푸시하지 마', fresh);
+    db.close();
+    const res = rpc(ws, {}, [{ name: 'session_start', arguments: { project: 'game' } }]);
+    const text = res.find(m => m.id === 2).result.content[0].text as string;
+    const line = text.split('\n').find(l => l.startsWith('**Directives**: ')) ?? '';
+    expect(line).toContain(`🔴 반드시 31게임 묶음을 배포할 것 _(recorded ${old.slice(0, 16)} (DB time) · ⚠ 11.0 days old — may be a finished one-off request)_`);
+    expect(line).toContain(`🔴 절대 main 에 직접 푸시하지 마 _(recorded ${fresh.slice(0, 16)} (DB time))_`);
+    expect(line).not.toMatch(/직접 푸시하지 마 _\(recorded [^)]*\(DB time\) · ⚠/);
+  });
+
   it('DB 를 readonly 로 연다 — 스키마 보강(마이그레이션)도 하지 않는다', () => {
     const { ws, dbPath } = seeded();
     const db = new Database(dbPath);

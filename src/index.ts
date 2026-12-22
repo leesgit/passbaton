@@ -33,6 +33,7 @@ import Database from 'better-sqlite3';
 import { tokenizeQuery, buildFtsQuery } from './utils/tokenize.js';
 import { migrateSchema } from './db/migrate.js';
 import { buildResumeCard } from './utils/resume-card.js';
+import { staleAge } from './utils/db-age.js';
 import { writeActiveContext } from './utils/active-context.js';
 import { resolveWorkspaceRoot } from './utils/workspace.js';
 
@@ -930,12 +931,12 @@ async function handleTool(name: string, args: Record<string, unknown>): Promise<
         `).all(project) as Array<{ id: number; title: string; status: string; priority: number }>;
 
         // 사용자 지시사항
-        let directives: Array<{ directive: string; priority: string }> = [];
+        let directives: Array<{ directive: string; priority: string; created_at: string | null }> = [];
         try {
           directives = db.prepare(`
-            SELECT directive, priority FROM user_directives
+            SELECT directive, priority, created_at FROM user_directives
             WHERE project = ? ORDER BY priority DESC, created_at DESC LIMIT 10
-          `).all(project) as Array<{ directive: string; priority: string }>;
+          `).all(project) as Array<{ directive: string; priority: string; created_at: string | null }>;
         } catch { /* table may not exist */ }
 
         // Hot paths
@@ -973,7 +974,14 @@ async function handleTool(name: string, args: Record<string, unknown>): Promise<
           }
 
           if (directives.length > 0) {
-            lines.push(`**Directives**: ${directives.map(d => `${d.priority === 'high' ? '🔴' : '📎'} ${d.directive}`).join(' | ')}`);
+            // T261222-696d16: 날짜 없는 🔴 일회성 요청(「…배포해줘」)이 지금 지시처럼 읽혔다 — 훅 카드(session-start)와 같게
+            //   기록일(DB 시각)을 붙이고 24 시간 넘게 낡았으면 경과일을 적는다. 「끝났다」 고 단정하지 않는다(db-age 계약).
+            const nowMs = Date.now();
+            lines.push(`**Directives**: ${directives.map(d => {
+              const age = staleAge(d.created_at, nowMs);
+              return `${d.priority === 'high' ? '🔴' : '📎'} ${d.directive} _(recorded ${d.created_at?.slice(0, 16) || '?'} (DB time)`
+                + (age ? ` · ⚠ ${age} — may be a finished one-off request` : '') + ')_';
+            }).join(' | ')}`);
           }
 
           if (hotPaths.length > 0) {
