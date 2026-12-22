@@ -63,7 +63,8 @@ function stop(ws: string, proj: string, session: string, entries: Entry[], extra
   for (const f of fs.readdirSync(path.join(ws, '.claude'))) if (f.startsWith('.session-end-')) fs.rmSync(path.join(ws, '.claude', f));
 }
 const start = (ws: string, proj: string, role?: string) => hook(SESSION_START, ws, { cwd: proj, session_id: 'S', source: 'startup' }, role);
-const stateLine = (out: string) => out.split(/\r?\n/).find(l => l.startsWith('📍')) ?? '';
+// T261222-c71c9f: State meta elapsed part depends on the wall clock — drop it here (format is covered in db-age unit tests)
+const stateLine = (out: string) => (out.split(/\r?\n/).find(l => l.startsWith('📍')) ?? '').replace(/ UTC · \d+[mhd] ago/g, ' UTC');
 const recent = (out: string) => {
   const lines = out.split(/\r?\n/);
   const i = lines.indexOf('## Recent Sessions');
@@ -174,7 +175,7 @@ describe.skipIf(!built)('PB165-200 Stop 이 고른 분기를 같은 행에 · �
     db.prepare("INSERT INTO active_context (project, current_state, updated_at, state_source) VALUES ('game', ?, ?, ?)")
       .run('루프 — 이번 루프에서도 아무것도 하지 않았습니다', '2026-10-23 05:00:01', 'assistant-text');
     db.close();
-    expect(stateLine(start(ws, proj))).toBe('📍 **State**: 대화 B — 미니맵 H 요청서와 체크리스트를 정리했다 _(via commit message · recorded 2026-10-23 02:00 (DB time) · origin unknown · newer loop records excluded)_');
+    expect(stateLine(start(ws, proj))).toBe('📍 **State**: 대화 B — 미니맵 H 요청서와 체크리스트를 정리했다 _(via commit message · recorded 2026-10-23 02:00 UTC · origin unknown · newer loop records excluded)_');
     // T261222-7f46eb: loop 카드는 다른 loop 실행의 결론을 State 글로 싣지 않는다(반복 고리 차단)
     expect(stateLine(start(ws, proj, 'loop'))).toBe("📍 **State**: none (previous loop conclusion withheld) _(latest record 2026-10-23 05:00 (DB time) is the conclusion of an earlier loop run — not repeated here so loop runs do not echo each other; check the repo and this run's request instead)_");
   });
@@ -188,7 +189,7 @@ describe.skipIf(!built)('PB165-200 Stop 이 고른 분기를 같은 행에 · �
     db.prepare("INSERT INTO active_context (project, current_state, updated_at) VALUES ('game', ?, ?)").run(`${COMMIT}; fix: 미니맵 갱신 주기`, '2026-10-23 02:00:01');
     db.close();
     const out = start(ws, proj);
-    expect(stateLine(out)).toMatch(/ _\(via unknown · recorded 2026-10-23 02:00 \(DB time\) · origin unknown\)_$/);
+    expect(stateLine(out)).toMatch(/ _\(via unknown · recorded 2026-10-23 02:00 UTC · origin unknown\)_$/);
     expect(recent(out)[0]).toMatch(/ _\(via unknown\)_$/);
     expect(out).not.toMatch(/via commit message|via assistant text/);
   });
@@ -205,7 +206,7 @@ describe.skipIf(!built)('PB165-200 Stop 이 고른 분기를 같은 행에 · �
     old.prepare("INSERT INTO active_context (project, current_state, updated_at) VALUES ('game', '옛 기록 — 게이트 실행 기록을 정비했다', '2026-10-22 10:00:01')").run();
     old.close();
     const out = start(ws, proj);
-    expect(stateLine(out)).toBe('📍 **State**: 옛 기록 — 게이트 실행 기록을 정비했다 _(via unknown · recorded 2026-10-22 10:00 (DB time) · origin unknown)_');
+    expect(stateLine(out)).toBe('📍 **State**: 옛 기록 — 게이트 실행 기록을 정비했다 _(via unknown · recorded 2026-10-22 10:00 UTC · origin unknown)_');
     expect(recent(out)).toEqual(['- [2026-10-22 10:00] [origin unknown] 옛 기록 — 게이트 실행 기록을 정비했다 _(via unknown)_']);
     const db = new Database(dbPath, { readonly: true });
     const cols = (t: string) => (db.prepare(`PRAGMA table_info(${t})`).all() as Array<{ name: string }>).map(c => c.name);

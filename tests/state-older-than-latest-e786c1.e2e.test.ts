@@ -27,7 +27,7 @@ afterEach(() => {
 const STATE = '지도 렌더 캐시를 고쳤습니다 — 타일 무효화 순서 수정';
 const IDLE = '다른 역할 세션 — 파일은 고치지 않고 결론만 적었습니다';
 const T0 = '2026-12-22 01:10:00';
-const PLAIN = `📍 **State**: ${STATE} _(via unknown · recorded 2026-12-22 01:10 (DB time) · origin unknown)_`;
+const PLAIN = `📍 **State**: ${STATE} _(via unknown · recorded 2026-12-22 01:10 UTC · origin unknown)_`;
 
 /** 본체 cwd · State 행(t0 · 파일 변경 있음) + 증거 없는 행(t1) */
 function card(t1: string): string {
@@ -53,7 +53,8 @@ function card(t1: string): string {
   return r.stdout;
 }
 
-const stateLine = (out: string) => out.split(/\r?\n/).find(l => l.includes('📍')) ?? '';
+// T261222-c71c9f: State meta elapsed part depends on the wall clock — drop it here (format is covered in db-age unit tests)
+const stateLine = (out: string) => (out.split(/\r?\n/).find(l => l.includes('📍')) ?? '').replace(/ UTC · \d+[mhd] ago/g, ' UTC');
 
 describe.skipIf(!built)('T261222-e786c1 State 가 가장 새 세션보다 낡음', () => {
   it('t1 > t0: State 줄 meta 끝에 older than latest session (Nm)', () => {

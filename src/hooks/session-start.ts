@@ -21,7 +21,7 @@ import { handoverBeforeBoundary } from '../utils/handover.js';
 import { readRunOrigin, readTaskKey, readTaskId, readOpsTaskId, readTaskRole, readScope, isHeadless, isAutomatedRun, type RunOrigin } from '../utils/run-origin.js';
 import { viaWithBasis } from '../utils/summary-source.js';
 import { readRoutingDeclaration, releaseCommand, routedBlock, currentRoute, routeClearedBlock, isWorkspaceRootCwd, routeRowId, recordAttribution } from '../utils/routing.js';
-import { staleAge, directiveAge, freshAgo } from '../utils/db-age.js';
+import { staleAge, directiveAge, freshAgo, recordedAt } from '../utils/db-age.js';
 import { hotFileLabels, mergeHotPaths } from '../utils/hot-files.js';
 
 /**
@@ -173,7 +173,7 @@ function selectState(db: Database.Database, project: string, thisOrigin: RunOrig
   if (!active?.current_state) return null;
   const via = viaWithBasis(active.state_source, active.state_basis);
   const cols = new Set((db.prepare('PRAGMA table_info(sessions)').all() as Array<{ name: string }>).map(c => c.name));
-  const when = (t: string | null | undefined) => (t ? `recorded ${t.slice(0, 16)} (DB time)` : 'recorded ?');
+  const when = (t: string | null | undefined) => recordedAt(t, Date.now());
   // T261222-eeadc7 (#86 · 루트 manager 카드 State 가 다른 작업 결론 · 경고는 origin unknown 뿐): active_context 와 같은 글의
   //   sessions 행 중 요청(user_intent)이 자동 작업 프롬프트(`역할: X`)인 가장 새 행의 요청 이름을 meta 에 덧붙인다 —
   //   가장 새 행 하나만 보면 그 행이 요청 칸 없는 행(MCP session_end 등)일 때 빠진다. 역할 없는 요청·칸 없는 옛 DB 는 그대로. 표시만.
@@ -452,7 +452,7 @@ function selectStateForCheckout(db: Database.Database, project: string, thisOrig
     const cov = parse<{ source?: string } | null>(r.file_coverage, null);
     return cov?.source === 'turn_scoped' && parse<string[]>(r.modified_files, []).length > 0;
   };
-  const when = (t: string | null | undefined) => (t ? `recorded ${t.slice(0, 16)} (DB time)` : 'recorded ?');
+  const when = (t: string | null | undefined) => recordedAt(t, Date.now());
   const pick = (row: typeof rows[number], where: string): PickedState => {
     const blockers = row.issues && row.issues.trim() !== '' && parse<unknown>(row.issues, undefined) === undefined ? row.issues : null;
     return { text: row.last_work, blockers, meta: `${when(row.timestamp)} · ${where}`,
@@ -583,7 +583,7 @@ function selectStateForTaskKey(db: Database.Database, project: string, key: stri
   const row = mine.find(worked) ?? mine[0];
   if (!row) return other;
   const blockers = row.issues && row.issues.trim() !== '' && parse<unknown>(row.issues, undefined) === undefined ? row.issues : null;
-  const when = row.timestamp ? `recorded ${row.timestamp.slice(0, 16)} (DB time)` : 'recorded ?';
+  const when = recordedAt(row.timestamp, Date.now());
   return { text: row.last_work, blockers, meta: `${when} · same task key (${key}) · written earlier by this task`,
     via: viaWithBasis(row.summary_source, row.summary_basis), src: `sessions:${row.id}`, at: row.timestamp, keyed: true, newerIdle: countNewerIdle(mine, row), groupNewestAt: mine[0]?.timestamp ?? null };
 }
@@ -648,7 +648,7 @@ function selectStateForTaskId(db: Database.Database, project: string, taskId: st
   const row = mine[0];
   if (!row) return none;
   const blockers = row.issues && row.issues.trim() !== '' && parse<unknown>(row.issues, undefined) === undefined ? row.issues : null;
-  const when = row.timestamp ? `recorded ${row.timestamp.slice(0, 16)} (DB time)` : 'recorded ?';
+  const when = recordedAt(row.timestamp, Date.now());
   return { text: row.last_work, blockers, meta: `${when} · same task ID (${taskId}) · written earlier by this task`,
     via: viaWithBasis(row.summary_source, row.summary_basis), src: `sessions:${row.id}`, at: row.timestamp, keyed: true };
 }
@@ -690,7 +690,7 @@ function selectStateForScope(db: Database.Database, project: string, scope: stri
   const row = mine.find(worked) ?? mine[0];
   if (!row) return other;
   const blockers = row.issues && row.issues.trim() !== '' && parse<unknown>(row.issues, undefined) === undefined ? row.issues : null;
-  const when = row.timestamp ? `recorded ${row.timestamp.slice(0, 16)} (DB time)` : 'recorded ?';
+  const when = recordedAt(row.timestamp, Date.now());
   return { text: row.last_work, blockers, meta: `${when} · same run scope (${scope}) · written by an earlier run of this scope`,
     via: viaWithBasis(row.summary_source, row.summary_basis), src: `sessions:${row.id}`, at: row.timestamp, scoped: true, newerIdle: countNewerIdle(mine, row), groupNewestAt: mine[0]?.timestamp ?? null };
 }
@@ -733,7 +733,7 @@ function selectStateForTaskRole(db: Database.Database, project: string, role: st
   const row = mine.find(worked) ?? mine[0];
   if (!row) return other;
   const blockers = row.issues && row.issues.trim() !== '' && parse<unknown>(row.issues, undefined) === undefined ? row.issues : null;
-  const when = row.timestamp ? `recorded ${row.timestamp.slice(0, 16)} (DB time)` : 'recorded ?';
+  const when = recordedAt(row.timestamp, Date.now());
   return { text: row.last_work, blockers, meta: `${when} · same role (${role}) · may be another task of the same role`,
     via: viaWithBasis(row.summary_source, row.summary_basis), src: `sessions:${row.id}`, at: row.timestamp, sameRole: true, newerIdle: countNewerIdle(mine, row), groupNewestAt: mine[0]?.timestamp ?? null };
 }
@@ -886,7 +886,7 @@ function thisWorktreeFirst(db: Database.Database, project: string, thisOrigin: R
   const row = mine.find(worked) ?? mine[0];
   if (!row) return { ...res, wtFallback: fallbackWhere(from) };
   const blockers = row.issues && row.issues.trim() !== '' && parse<unknown>(row.issues, undefined) === undefined ? row.issues : null;
-  const when = row.timestamp ? `recorded ${row.timestamp.slice(0, 16)} (DB time)` : 'recorded ?';
+  const when = recordedAt(row.timestamp, Date.now());
   return loopConclusionWithheld(db, project, thisOrigin, { text: row.last_work, blockers,
     meta: `${when} · this checkout (${checkoutLabel(here)}) · same worktree record preferred over ${checkoutLabel(from)}`,
     via: viaWithBasis(row.summary_source, row.summary_basis), src: `sessions:${row.id}`, at: row.timestamp });

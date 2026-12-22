@@ -179,7 +179,8 @@ describe.skipIf(!built)('L-76 State·Recent 체크아웃 소속', () => {
     seed(dbPath, [{ work: MAIN, at: '2026-12-22 03:00:00', checkout: null }], MAIN);
     const s = stateLine(startLoop(ws, home, proj));
     expect(s).toContain(MAIN);
-    expect(s).toContain("recorded 2026-12-22 03:00 (DB time) · loop run · may belong to a different task · this checkout (main checkout) · written by an earlier run, not this run's own last state");
+    expect(s).toMatch(/recorded 2026-12-22 03:00 UTC( · \d+[mhd] ago)? · loop run · /);
+    expect(s).toContain("loop run · may belong to a different task · this checkout (main checkout) · written by an earlier run, not this run's own last state");
   });
 
   it('④ 본체 cwd + 최신이 체크아웃 모름(옛 행): 그대로 둔다', () => {

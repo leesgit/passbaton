@@ -90,7 +90,8 @@ function stop(ws: string, proj: string, sessionId: string, summary: string): voi
   hook(SESSION_END, ws, { cwd: proj, session_id: sessionId, transcript_path: t });
 }
 const compactStart = (ws: string, proj: string) => hook(SESSION_START, ws, { cwd: proj, session_id: 'S', source: 'compact' });
-const stateLines = (out: string) => out.split(/\r?\n/).filter(l => l.startsWith('📍') || l.startsWith('🚧'));
+// T261222-c71c9f: State meta elapsed part depends on the wall clock — drop it here (format is covered in db-age unit tests)
+const stateLines = (out: string) => out.split(/\r?\n/).filter(l => l.startsWith('📍') || l.startsWith('🚧')).map(l => l.replace(/ UTC · \d+[mhd] ago/g, ' UTC'));
 
 function rpc(ws: string, calls: Array<{ name: string; arguments: Record<string, unknown> }>, extraEnv: Record<string, string> = {}) {
   const msgs = [
@@ -121,7 +122,7 @@ describe.skipIf(!built)('PB170-010 C5 — Edit 뒤 Stop 전(턴 중 컴팩션 �
     const { ws, proj } = workspace();
     edit(ws, proj, 'src/a.ts');
     expect(stateLines(compactStart(ws, proj))).toEqual([
-      `📍 **Last recorded state** (DB · from the last Stop, not from this compaction): ${SEEDED.current_state} _(via commit message · recorded 2026-10-20 01:00 (DB time) · origin unknown · not linked to a session record)_`,
+      `📍 **Last recorded state** (DB · from the last Stop, not from this compaction): ${SEEDED.current_state} _(via commit message · recorded 2026-10-20 01:00 UTC · origin unknown · not linked to a session record)_`,
       `🚧 **Blocker**: ${SEEDED.blockers}`,
     ]);
   });

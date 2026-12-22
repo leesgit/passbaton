@@ -46,6 +46,24 @@ export function freshAgo(t: string | null | undefined, nowMs: number, hours = ST
 }
 
 /**
+ * T261222-c71c9f (pbaudit #92): State meta time. DB time is UTC (L-74), but the card printed only
+ *   `recorded 2026-12-22 06:58 (DB time)` and readers compared it with their local clock (KST, +9h).
+ *   Now: `recorded 2026-12-22 06:58 UTC · 9h ago` — elapsed in whole minutes (<1h), hours (<24h) or days.
+ *   Not the DB time shape → keep the old `(DB time)` text (do not invent a time zone). Future time → no elapsed part.
+ */
+export function recordedAt(t: string | null | undefined, nowMs: number): string {
+  if (!t) return 'recorded ?';
+  const ms = dbTimeMs(t);
+  if (ms === undefined) return `recorded ${t.slice(0, 16)} (DB time)`;
+  const ageMin = Math.floor((nowMs - ms) / 60_000);
+  const ago = ageMin < 0 ? null
+    : ageMin < 60 ? `${ageMin}m ago`
+    : ageMin < 24 * 60 ? `${Math.floor(ageMin / 60)}h ago`
+    : `${Math.floor(ageMin / (24 * 60))}d ago`;
+  return `recorded ${t.trim().slice(0, 16)} UTC${ago ? ` · ${ago}` : ''}`;
+}
+
+/**
  * T261222-a70939: Directive 카드용 낡음 글. staleAge 와 같되 기록일이 없거나 DB 시각 모양이 아니면
  *   「record date unknown」 을 돌려준다 — 날짜 없는 high 가 「recorded ? 」 와 함께 🔴 새 지시처럼 남았다.
  *   날짜를 모르면 새롭다고 단정하지 않는다(🔴 를 뗀다). 시간대는 지어내지 않는다.

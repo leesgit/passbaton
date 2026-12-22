@@ -68,7 +68,8 @@ function hook(file: string, ws: string, payload: Record<string, unknown>, role?:
   return r.stdout;
 }
 const start = (ws: string, proj: string, role?: string) => hook(SESSION_START, ws, { cwd: proj, session_id: 'S', source: 'startup' }, role);
-const stateLines = (out: string) => out.split(/\r?\n/).filter(l => l.startsWith('📍') || l.startsWith('🚧'));
+// T261222-c71c9f: State meta elapsed part depends on the wall clock — drop it here (format is covered in db-age unit tests)
+const stateLines = (out: string) => out.split(/\r?\n/).filter(l => l.startsWith('📍') || l.startsWith('🚧')).map(l => l.replace(/ UTC · \d+[mhd] ago/g, ' UTC'));
 
 // 오래된 대화 쪽 행 둘(NULL 출처 · 명시 unknown 출처 — 상태가 서로 다르다) → 최신 loop 행 셋(상태가 또 다르다)
 const ROWS: Row[] = [
@@ -87,7 +88,7 @@ describe.skipIf(!built)('PB156-100 대화 카드의 State — 확인된 loop 기
     seed(dbPath, ROWS, LOOP_ACTIVE);
     const s = stateLines(start(ws, proj));
     expect(s).toEqual([
-      '📍 **State**: 대화 상태 B — 미니맵 H 요청서와 체크리스트를 정리했다 _(via unknown · recorded 2026-10-23 02:00 (DB time) · origin unknown · newer loop records excluded)_',
+      '📍 **State**: 대화 상태 B — 미니맵 H 요청서와 체크리스트를 정리했다 _(via unknown · recorded 2026-10-23 02:00 UTC · origin unknown · newer loop records excluded)_',
     ]);
   });
 
@@ -120,7 +121,7 @@ describe.skipIf(!built)('PB156-100 대화 카드의 State — 확인된 loop 기
     seed(dbPath, [ROWS[0], ...ROWS.slice(2)], LOOP_ACTIVE);
     const s = stateLines(start(ws, proj));
     expect(s).toEqual([
-      '📍 **State**: 대화 상태 A — 지도 렌더 조사 결과를 남겼다 _(via unknown · recorded 2026-10-23 01:00 (DB time) · origin unknown · newer loop records excluded)_',
+      '📍 **State**: 대화 상태 A — 지도 렌더 조사 결과를 남겼다 _(via unknown · recorded 2026-10-23 01:00 UTC · origin unknown · newer loop records excluded)_',
       '🚧 **Blocker**: A 의 블로커 — 셰이더 캐시',
     ]);
   });
@@ -152,7 +153,7 @@ describe.skipIf(!built)('PB156-100 대화 카드의 State — 확인된 loop 기
     expect(stateLines(out)).toEqual([
       // T261222-e786c1: loop 카드는 loop 행(03:00~05:00)도 적격이다 — State(02:00:01)가 가장 새 행(05:00)보다 낡았다는 꼬리표
       // T261222-874043: loop 카드는 라벨에도 출처(다른 실행의 기록)를 적는다 — 역할·작업 사본 없는 행이라 「another run」
-      `📍 **Record from another run** (automated session — written by an earlier run, not this run's own last state; this run's task prompt is the source of truth): ${ROWS[1].work} _(via unknown · recorded 2026-10-23 02:00 (DB time) · loop run · may belong to a different task · origin unknown · written by an earlier run, not this run's own last state · older than latest session (179m))_`,
+      `📍 **Record from another run** (automated session — written by an earlier run, not this run's own last state; this run's task prompt is the source of truth): ${ROWS[1].work} _(via unknown · recorded 2026-10-23 02:00 UTC · loop run · may belong to a different task · origin unknown · written by an earlier run, not this run's own last state · older than latest session (179m))_`,
     ]);
   });
 
@@ -175,7 +176,7 @@ describe.skipIf(!built)('PB156-100 대화 카드의 State — 확인된 loop 기
     expect(s).toHaveLength(1);
     expect(s[0].startsWith('📍 **Record from another automated task (not this one)**')).toBe(true);
     expect(s[0]).toContain(`: ${ROWS[1].work} _(`);
-    expect(s[0]).toContain('recorded 2026-10-23 02:00 (DB time) · loop run · may belong to a different task · origin unknown · written by an earlier run');
+    expect(s[0]).toContain('recorded 2026-10-23 02:00 UTC · loop run · may belong to a different task · origin unknown · written by an earlier run');
     expect(s[0]).toContain('written by an automated task (role developer)');
     expect(s[0]).not.toMatch(/^📍 \*\*State\*\*/);
     expect(out).toContain("⚠ **Previous automated run's conclusion — re-check needed**");
@@ -186,7 +187,7 @@ describe.skipIf(!built)('PB156-100 대화 카드의 State — 확인된 loop 기
     seed(dbPath, ROWS, { state: 'update_active_context 가 적은 상태 — 어느 세션 행과도 같지 않다', at: '2026-10-23 06:00:00' });
     const s = stateLines(start(ws, proj, 'loop'));
     expect(s).toHaveLength(1);
-    expect(s[0]).toContain('recorded 2026-10-23 06:00 (DB time) · loop run · may belong to a different task · origin unknown · written by an earlier run');
+    expect(s[0]).toContain('recorded 2026-10-23 06:00 UTC · loop run · may belong to a different task · origin unknown · written by an earlier run');
     expect(s[0]).not.toContain('origin loop');
   });
 
@@ -200,7 +201,7 @@ describe.skipIf(!built)('PB156-100 대화 카드의 State — 확인된 loop 기
     const { ws, proj, dbPath } = workspace();
     seed(dbPath, ROWS, { state: ROWS[1].work, at: '2026-10-23 02:00:01', blockers: '대화 블로커' });
     expect(stateLines(start(ws, proj))).toEqual([
-      `📍 **State**: ${ROWS[1].work} _(via unknown · recorded 2026-10-23 02:00 (DB time) · origin unknown)_`,
+      `📍 **State**: ${ROWS[1].work} _(via unknown · recorded 2026-10-23 02:00 UTC · origin unknown)_`,
       '🚧 **Blocker**: 대화 블로커',
     ]);
   });
@@ -209,7 +210,7 @@ describe.skipIf(!built)('PB156-100 대화 카드의 State — 확인된 loop 기
     const { ws, proj, dbPath } = workspace();
     seed(dbPath, ROWS, { state: 'update_active_context 가 적은 상태 — 어느 세션 행과도 같지 않다', at: '2026-10-23 06:00:00' });
     const s = stateLines(start(ws, proj));
-    expect(s).toEqual(['📍 **State**: update_active_context 가 적은 상태 — 어느 세션 행과도 같지 않다 _(via unknown · recorded 2026-10-23 06:00 (DB time) · origin unknown · not linked to a session record)_']);
+    expect(s).toEqual(['📍 **State**: update_active_context 가 적은 상태 — 어느 세션 행과도 같지 않다 _(via unknown · recorded 2026-10-23 06:00 UTC · origin unknown · not linked to a session record)_']);
   });
 
   it('DB 는 바뀌지 않는다 — 행·active_context 그대로', () => {
@@ -278,7 +279,7 @@ describe.skipIf(!built)('PB156-300 옛 DB(2.7.2 · run_origin 칸 없음) — �
     const { ws, proj, dbPath } = workspace();
     oldDb(dbPath);
     const s = stateLines(start(ws, proj));
-    expect(s).toEqual(['📍 **State**: 옛 루프 기록 — 게이트 실행 기록을 정비했다 _(via unknown · recorded 2026-10-22 10:00 (DB time) · origin unknown)_']);
+    expect(s).toEqual(['📍 **State**: 옛 루프 기록 — 게이트 실행 기록을 정비했다 _(via unknown · recorded 2026-10-22 10:00 UTC · origin unknown)_']);
     const db = new Database(dbPath, { readonly: true });
     const cols = (db.prepare('PRAGMA table_info(sessions)').all() as Array<{ name: string }>).map(c => c.name);
     db.close();
