@@ -514,7 +514,8 @@ describe.skipIf(!built)('UserPromptSubmit — 기계 턴에서는 지시문을 �
     dir.run('반드시 31게임 묶음을 배포할 것', 'high', '반드시 31게임 묶음을 배포할 것', '2026-12-21 10:00:00');
     dir.run('절대 main 에 직접 푸시하지 마', 'high', '절대 main 에 직접 푸시하지 마', '2026-12-21 11:00:00');
     const ses = db.prepare("INSERT INTO sessions (project, timestamp, last_work, session_id, user_intent, run_origin, file_coverage) VALUES ('game', ?, ?, ?, ?, ?, ?)");
-    ses.run('2026-12-21 10:05:00', '묶음 배포를 마쳤습니다 — 서버 확인까지', 'abcdef123456', '반드시 31게임 묶음을 배포할 것', 'task', JSON.stringify({ checkout: 'T261221-aaaaaa' }));
+    // 결론은 완료 보고가 아니게 둔다 — 완료 추정이면 카드에서 빠진다(T261222-03e8f2) · 이 시험은 출처 표시만 본다
+    ses.run('2026-12-21 10:05:00', '묶음 배포 작업을 맡았습니다', 'abcdef123456', '반드시 31게임 묶음을 배포할 것', 'task', JSON.stringify({ checkout: 'T261221-aaaaaa' }));
     ses.run('2026-12-21 11:02:00', '다른 요청을 처리했습니다 — 지시와 무관', 'zzzz99998888', '로그 화면 글자 크기 키워줘', null, null);
     db.close();
     // 고정 날짜라 시간이 지나면 강등(📎)된다 — 아이콘은 이 시험의 대상이 아니다
@@ -555,7 +556,7 @@ describe.skipIf(!built)('UserPromptSubmit — 기계 턴에서는 지시문을 �
     expect(lines[1]).toMatch(/^- 📎 반드시 31게임 묶음을 배포할 것 .* · demoted from high \(stale\)$/);
   });
 
-  it('T261222-bcd391: 그 턴이 완료를 보고한 high 는 「완료 추정」 으로 강등 · 실패 보고·신호 없음·상시 규칙은 🔴 그대로', () => {
+  it('T261222-bcd391/03e8f2: 그 턴이 완료를 보고한 high 는 카드에서 빠진다(낡은 것도) · 실패 보고·신호 없음·상시 규칙은 🔴 그대로', () => {
     const { ws, proj, dbPath } = monorepo('game');
     const db = new Database(dbPath);
     for (const c of ['session_id', 'user_intent']) db.exec(`ALTER TABLE sessions ADD COLUMN ${c} TEXT`);
@@ -573,16 +574,20 @@ describe.skipIf(!built)('UserPromptSubmit — 기계 턴에서는 지시문을 �
     // 상시 규칙 — 그 턴이 완료를 보고해도 강등하지 않는다
     dir.run('절대 main 에 직접 푸시하지 마', '절대 main 에 직접 푸시하지 마', iso(3_600_000));
     ses.run(iso(3_600_000 - 60_000), '요청한 정리를 완료했습니다', 'eeee3333ffff', '절대 main 에 직접 푸시하지 마');
+    // 낡은(2 일) 끝난 지시 — 낡음 강등만이 아니라 카드에서 빠진다
+    dir.run('반드시 랜딩 페이지를 배포할 것', '반드시 랜딩 페이지를 배포할 것', iso(2 * 86_400_000));
+    ses.run(iso(2 * 86_400_000 - 60_000), '랜딩 페이지 배포했습니다', 'gggg4444hhhh', '반드시 랜딩 페이지를 배포할 것');
     db.close();
-    const lines = sessionStart(proj, ws).split('\n').filter(l => /^- (🔴|📎) /.test(l));
-    expect(lines.length).toBe(4);
+    const out = sessionStart(proj, ws);
+    const lines = out.split('\n').filter(l => /^- (🔴|📎) /.test(l));
+    expect(lines.length).toBe(3);
+    expect(out).not.toContain('31게임');
+    expect(out).not.toContain('랜딩 페이지');
+    expect(out).not.toContain('likely done');
     const line = (k: string) => lines.find(l => l.includes(k)) ?? '';
-    expect(line('31게임')).toMatch(/^- 📎 반드시 커플 31게임 묶음을 배포할 것 _\(recorded .* · from session aaaa1111\)_ ⚠ \*\*likely done\*\* — .* · demoted from high \(likely done\)$/);
     expect(line('로그 화면')).toMatch(/^- 🔴 반드시 로그 화면을 새로 배포할 것 _\(recorded .* · from session cccc2222\)_$/);
     expect(line('설정 화면')).toMatch(/^- 🔴 반드시 설정 화면 글꼴을 바꿀 것 _\(recorded .* · source session unknown\)_$/);
     expect(line('직접 푸시')).toMatch(/^- 🔴 절대 main 에 직접 푸시하지 마 _\(recorded .* · from session eeee3333\)_$/);
-    // 완료 추정은 남은 🔴 뒤로 간다
-    expect(lines[3]).toBe(line('31게임'));
   });
 });
 

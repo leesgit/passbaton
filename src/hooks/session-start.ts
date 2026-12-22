@@ -1190,7 +1190,7 @@ function renderFileEvidence(row: {
       led.omit('directives', directiveSkip);
     } else try {
       const nowMs = Date.now();
-      const directives = (db.prepare(`
+      const candidates = (db.prepare(`
         SELECT directive, priority, context, created_at FROM user_directives
         WHERE project = ?
         ORDER BY CASE priority WHEN 'high' THEN 3 WHEN 'normal' THEN 2 WHEN 'low' THEN 1 ELSE 0 END DESC,
@@ -1205,12 +1205,18 @@ function renderFileEvidence(row: {
         //   새 지시들 뒤로 보낸다(안정 정렬 · 같은 무리 안 순서는 SQL 그대로). 끝난 한 번짜리 「…배포」 가 5/6 카드에 🔴 로 남았다.
         .map(d => ({ ...d, age: staleAge(d.created_at, nowMs) }))
         // T261222-bcd391: 24 시간 안이라도 그 턴이 완료를 보고한 high 는 「완료 추정」 으로 강등(🔴 떼기 · 예산 강제 포함 안 함 · 뒤로).
-        //   출처 조회는 강등 후보(낡지 않은 high)만 한다 — 그 밖 행은 아래 recorded() 가 지금처럼 조회.
+        //   출처 조회는 강등 후보(high)만 한다 — 그 밖 행은 아래 recorded() 가 지금처럼 조회.
+        // T261222-03e8f2 (루트 표본 4/6 에 끝난 지시가 남음): 완료 추정은 강등이 아니라 카드에서 뺀다(원장에 likely-done 으로 남김).
+        //   낡은(24 시간 넘은) high 도 같이 본다 — 끝난 한 번짜리 「…배포」 는 대개 낡은 쪽이었다. 자르기(5) 전에 빼서 자리를 먹지 않게.
         .map(d => {
-          const src = d.priority === 'high' && !d.age ? directiveSource(db, sessionCols, project, d.directive, d.created_at) : undefined;
+          const src = d.priority === 'high' ? directiveSource(db, sessionCols, project, d.directive, d.created_at) : undefined;
           return { ...d, src, done: src !== undefined && directiveLooksDone(d.directive, src) };
-        })
-        .sort((a, b) => Number(!!a.age || a.done) - Number(!!b.age || b.done))
+        });
+      const likelyDone = candidates.filter(d => d.done).length;
+      if (likelyDone > 0) led.omit('directives', 'likely-done', `n:${likelyDone}`);
+      const directives = candidates
+        .filter(d => !d.done)
+        .sort((a, b) => Number(!!a.age) - Number(!!b.age))
         .slice(0, 5);
 
       if (directives.length > 0) {
@@ -1228,8 +1234,7 @@ function renderFileEvidence(row: {
               + (s.checkout !== undefined && s.checkout !== here ? ` [other checkout: ${checkoutLabel(s.checkout)}]` : '');
           return ` _(recorded ${d.created_at?.slice(0, 16) || '?'} (DB time) · ${from})_`
             + (age ? ` ⚠ **${age}** — may be a finished one-off request; confirm it still applies before acting` : '')
-            + (age && d.priority === 'high' ? ' · demoted from high (stale)' : '')
-            + (d.done ? ' ⚠ **likely done** — the turn that recorded it reported completion; confirm it still applies before acting · demoted from high (likely done)' : '');
+            + (age && d.priority === 'high' ? ' · demoted from high (stale)' : '');
         };
         const directiveLines = ['## Directives'];
         for (const d of directives) {
