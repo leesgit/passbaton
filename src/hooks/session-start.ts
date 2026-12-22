@@ -1061,10 +1061,11 @@ function loadContext(dbPath: string, project: string, source?: string, projectPa
       const p = selectStateForTaskId(db, readProject, firstAsk.taskId);
       if (p.src !== 'none') askPicked = p;
     }
-    if (!askPicked && firstAsk) {
-      const p = selectStateForTaskRole(db, readProject, firstAsk.role);
-      if (p.src !== 'none') askPicked = p;
-    }
+    // T261222-e19f02 (L-74 재발 · 4/14): 같은 역할 행도 없으면 'none (other role)' — 환경변수 역할 경로(selectStateForTaskRole)와 같이
+    //   다른 역할(manager·developer 등)의 결론을 State 로 싣지 않는다. 기록은 그대로 · 노출만.
+    if (!askPicked && firstAsk) askPicked = selectStateForTaskRole(db, readProject, firstAsk.role);
+    // 첫 요청 역할로 고른 경로(같은 역할 행 · 없으면 none)의 역할 — 라벨·Recent 한정에 쓴다
+    const askRole = askPicked && !askPicked.keyed ? firstAsk?.role ?? null : null;
     // 라벨에 적는 역할 — 환경변수 역할 · 또는 첫 요청 역할로 고른 행
     const stateRoleLabel = stateRoleEnv ?? (askPicked?.sameRole ? firstAsk?.role ?? null : null);
     const picked = askPicked ? askPicked
@@ -1148,7 +1149,7 @@ function loadContext(dbPath: string, project: string, source?: string, projectPa
         : otherTaskFrom && picked.sameRole ? `📍 **Record from another automated task (task ${otherTaskFrom} · same role ${stateRoleLabel})** (written in another task checkout — not this run's state; this task's prompt is the source of truth)`
         // T261222-a68c50: 같은 역할 기록 — 이 작업의 것이라고 단정하지 않는다
         : picked.sameRole ? `📍 **Earlier state of role ${stateRoleLabel}** (same role — may be another task of this role; this task's prompt is the source of truth)`
-        : stateRoleEnv ? `📍 **State of role ${stateRoleEnv}**`
+        : (stateRoleEnv ?? askRole) ? `📍 **State of role ${stateRoleEnv ?? askRole}**`
         : picked.own ? '📍 **Earlier state of this run** (same session ID — written before this resume; this task\'s prompt is the source of truth)'
         : stateOrigin === 'task' ? '📍 **Last state of another task (not this one)** (independent automated task — this task\'s prompt is the source of truth)'
         : loopLabel ? loopLabel
@@ -1385,9 +1386,13 @@ function renderFileEvidence(row: {
     const keyScoped = stateKey !== null && hasEvidence;
     // T261222-7b332d: 작업 ID 가 있으면 같은 작업 ID 행**만** 싣는다 — 다른 작업 행은 줄 대신 「다른 자동 작업 N건(표시 안 함)」 한 줄.
     //   작업 칸을 못 읽는 옛 DB(hasEvidence 아님)면 같은 작업으로 확인되는 행이 없다.
-    const taskScoped = stateTaskId !== null;
+    // T261222-e19f02 (L-74 재발 · 4/14): 루트 cwd 자동 세션은 State 를 첫 요청(작업 ID → 역할)으로 고른다 — Recent 도 같은 신호로 한정한다
+    //   (State 가 같은 작업 ID 행이면 같은 작업 ID 행만 · 같은 역할 경로면 같은 역할 행을 앞으로). 신호 없으면 기존 그대로.
+    const recentTaskId = stateTaskId ?? (askPicked?.keyed ? firstAsk?.taskId ?? null : null);
+    const recentRole = stateRoleEnv ?? askRole;
+    const taskScoped = recentTaskId !== null;
     // T261222-a68c50: 키가 없고 작업 역할이 있으면 같은 역할 행을 앞으로(시간 순 유지) · 다른 역할·역할 없는 행엔 [other automated task] 꼬리표 — State 와 같은 규칙
-    const roleScoped = !keyScoped && stateRoleEnv !== null && hasEvidence;
+    const roleScoped = !keyScoped && !taskScoped && recentRole !== null && hasEvidence;
     // T261222-a9c15a: 키가 없고 실행 범위가 있으면 같은 범위 행**만** 싣는다(다른 범위·범위 없는 행은 빼고 꼬리표도 없다) — State 와 같은 규칙.
     //   범위 칸을 못 읽는 옛 DB(hasEvidence 아님)면 같은 범위로 확인되는 행이 없으므로 Recent 가 비고 절째 빠진다.
     const scopeScoped = stateScope !== null;
@@ -1415,8 +1420,8 @@ function renderFileEvidence(row: {
         ...recentRows.filter(r => rowCheckoutWithRoots(r.file_coverage, r.workspace_writes) !== here)]
       : recentRows;
     const sameKey = (r: { file_coverage?: string | null; workspace_writes?: string | null }) =>
-      stateTaskId ? rowIsTask(r, stateTaskId) : rowTaskKey(r.file_coverage) === stateKey;
-    const sameRoleRow = (r: { user_intent?: string | null }) => rowRole(r.user_intent) === stateRoleEnv;
+      recentTaskId ? rowIsTask(r, recentTaskId) : rowTaskKey(r.file_coverage) === stateKey;
+    const sameRoleRow = (r: { user_intent?: string | null }) => rowRole(r.user_intent) === recentRole;
     const otherTaskRows = taskScoped ? checkoutOrdered.filter(r => !sameKey(r)).length : 0;
     const recentOrdered = taskScoped ? checkoutOrdered.filter(sameKey)
       : keyScoped
@@ -1444,10 +1449,10 @@ function renderFileEvidence(row: {
       // ops-next (T261222-2d4fe2): task 출처면 머리 아래 같은 표시 — 이 목록은 다른 작업들의 기록이다
       // ops-next (T261222-225b9d): task 가 아닌 헤드리스(자동) 실행도 State 머리(「Record from another run」)와 같은 뜻을 여기 적는다 —
       //   표시가 State 에만 있으면 아래 목록 첫 줄이 이번 실행의 마지막 상태처럼 읽힌다. loop 는 기존 그대로(자기 기록을 이어 쓴다).
-      const recentNotes = [taskScoped ? `same task (${stateTaskId}) only${otherTaskRows > 0 ? ` · 다른 자동 작업 ${otherTaskRows}건(표시 안 함)` : ''}`
+      const recentNotes = [taskScoped ? `same task (${recentTaskId}) only${otherTaskRows > 0 ? ` · 다른 자동 작업 ${otherTaskRows}건(표시 안 함)` : ''}`
         : keyScoped ? `same task key first; others tagged [other task]` : null,
         scopeScoped ? `same run scope (${stateScope}) only; records of other scopes are excluded` : null,
-        roleScoped ? `same role (${stateRoleEnv}) first; others tagged [other automated task]` : null, thisOrigin === 'task' ? 'records of other tasks (not this one)'
+        roleScoped ? `same role (${recentRole}) first; others tagged [other automated task]` : null, thisOrigin === 'task' ? 'records of other tasks (not this one)'
         : thisOrigin !== 'loop' && isHeadless() ? 'records of other runs (headless/automated session — not this run)' : null,
         readProject !== project ? `routed project ${readProject}` : null, recentAge ? `⚠ newest record is ${recentAge}` : null].filter(Boolean);
       const sessionLines: string[] = ['## Recent Sessions', ...(recentNotes.length ? [`  _(${recentNotes.join(' · ')})_`] : [])];

@@ -1,5 +1,5 @@
 // T261222-90a464 (#76 · 루트 cwd 자동 세션에 다른 작업 State) — 작업 신호 환경변수 없이 본체 cwd 에서 도는 manager·pbaudit 세션은
-//   이번 세션의 첫 요청(`# 역할: X` · `작업 ID: T…`)으로 같은 역할의 최신 행을 State 로 먼저 쓴다. 없으면 기존 State + 「다른 작업」 줄.
+//   이번 세션의 첫 요청(`# 역할: X` · `작업 ID: T…`)으로 같은 역할의 최신 행을 State 로 먼저 쓴다. 없으면 none (other role) · Recent 도 같은 신호(T261222-e19f02).
 //   표본: 7854f98d(pbaudit 카드에 manager State) · bb9876e2(manager 카드에 og.png developer State). HOME 격리(L-53).
 
 import { describe, it, expect, afterEach } from 'vitest';
@@ -29,7 +29,9 @@ const AUD = 'pbaudit 표본 7개를 채점했습니다 — V2 PASS 는 5/7 입�
 const MGR = 'manager 결론: 새 작업은 만들지 않고 기존 큐만 정리합니다.';
 const DEV = 'og.png 를 새 이미지로 바꿨고 메타 태그 경로를 고쳤습니다.';
 
-type Opts = { ownIntent?: string; transcriptAsk?: string };
+const OWN = '같은 작업 ID 의 앞선 실행 — 채점 기준표를 먼저 정리했습니다.';
+
+type Opts = { ownIntent?: string; transcriptAsk?: string; ownTaskRow?: boolean };
 
 /** 본체 cwd · 작업 신호 없음 · pbaudit(01:00) · manager(01:30) · developer og.png(02:00 · active_context) */
 function card(o: Opts): string {
@@ -48,6 +50,8 @@ function card(o: Opts): string {
   ins.run(AUD, '2026-12-22 01:00:00', '# 역할: pbaudit\n- 작업 ID: T261222-aaa001', cov, '["docs/audit.md"]', 'old-p');
   ins.run(MGR, '2026-12-22 01:30:00', '# 역할: manager\n- 작업 ID: T261222-bbb001', cov, '["docs/queue.md"]', 'old-m');
   ins.run(DEV, '2026-12-22 02:00:00', '# 역할: developer\n- 작업 ID: T261222-ccc001', cov, '["public/og.png"]', 'old-d');
+  if (o.ownTaskRow) ins.run(OWN, '2026-12-22 00:45:00', '# 역할: pbaudit\n- 작업 ID: T261222-aaa999',
+    JSON.stringify({ source: 'turn_scoped', checkout: null, taskId: 'T261222-aaa999' }), '[]', 'old-own');
   if (o.ownIntent) ins.run('이번 세션의 앞선 턴 — 관련 기록을 읽고 계획만 세웠습니다.', '2026-12-22 00:30:00', o.ownIntent, cov, '[]', 'S-cur');
   db.prepare("INSERT INTO active_context (project, current_state, updated_at) VALUES ('game', ?, ?)").run(DEV, '2026-12-22 02:00:00');
   db.close();
@@ -94,10 +98,36 @@ describe.skipIf(!built)('T261222-90a464 첫 요청의 역할로 State 고르기(
     expect(s).not.toContain(AUD);
   });
 
-  it('같은 역할 행이 없으면: 기존 State + 「다른 작업의 마지막 기록」 줄', () => {
+  // T261222-e19f02 (L-74 재발 · 4/14): 같은 역할 행이 없으면 다른 역할 결론으로 채우지 않는다(환경변수 역할 경로와 같은 none)
+  it('같은 역할 행이 없으면: State = none (other role) · 다른 역할 결론 아님', () => {
     const s = stateBlock(card({ transcriptAsk: '# 역할: qa\n- 작업 ID: T261222-ddd999' }));
-    expect(s).toContain(DEV);
-    expect(s).toContain('Last record of another task — not this task');
+    expect(s).toContain('State of role qa');
+    expect(s).toContain('none (other role)');
+    expect(s).not.toContain(DEV);
+    expect(s).not.toContain(MGR);
+    expect(s).not.toContain(AUD);
+  });
+
+  it('Recent(T261222-e19f02): 첫 요청 역할 행을 앞으로 · 다른 역할 행엔 [other automated task]', () => {
+    const out = card({ transcriptAsk: '# 역할: pbaudit\n- 작업 ID: T261222-aaa999' });
+    const at = out.indexOf('## Recent Sessions');
+    expect(at).toBeGreaterThan(-1);
+    const recent = out.slice(at).split(/\r?\n/);
+    expect(recent.join('\n')).toContain('same role (pbaudit) first');
+    const rows = recent.filter(l => l.startsWith('- ['));
+    expect(rows[0]).toContain('role pbaudit');
+    expect(rows[0]).not.toContain('[other automated task]');
+    expect(rows.slice(1).every(l => l.includes('[other automated task]'))).toBe(true);
+  });
+
+  it('Recent(T261222-e19f02): 첫 요청 작업 ID 행이 있으면 같은 작업 ID 행만', () => {
+    const out = card({ transcriptAsk: '# 역할: pbaudit\n- 작업 ID: T261222-aaa999', ownTaskRow: true });
+    const s = stateBlock(out);
+    expect(s).toContain(OWN);
+    const recent = out.slice(out.indexOf('## Recent Sessions'));
+    expect(recent).toContain('same task (T261222-aaa999) only');
+    expect(recent).not.toContain(MGR.slice(0, 20));
+    expect(recent).not.toContain(DEV.slice(0, 20));
   });
 
   it('사람 대화(역할 줄 없음): 기존 동작 — 역할 라벨·다른 작업 줄 없음', () => {
