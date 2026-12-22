@@ -1555,6 +1555,9 @@ function renderFileEvidence(row: {
       : sessionTaskId ? 'ops-session'
       : opsTaskId || isTaskCheckout(here) ? 'task-checkout'
       : stateKey || stateScope || stateRoleEnv ? 'task-signal'
+      // T261222-9dcbc9: 루트 cwd 에서 신호 없이 도는 자동 작업(manager·pbaudit)도 첫 요청이 `# 역할: X` 면 자동 작업이다 —
+      //   State 는 firstAsk 로 골랐는데 Directives·Key Memories(·Hot files)는 사람 세션처럼 실렸다. 같은 firstAsk 를 쓴다.
+      : firstAsk ? 'first-ask-role'
       : null;
     if (directiveSkip) {
       led.omit('directives', directiveSkip);
