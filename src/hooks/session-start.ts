@@ -215,6 +215,16 @@ function rowCheckout(fileCoverage: string | null | undefined): string | null | u
 const checkoutLabel = (c: string | null | undefined) => (c === undefined ? 'checkout unknown' : c === null ? 'main checkout' : `worktree ${c}`);
 
 /**
+ * T261222-e30ed3: 행의 역할 — 자동 작업 프롬프트는 첫 줄이 `# 역할: <role>` 이다(user_intent 앞부분).
+ * 맨 앞에서만 읽고 이름 꼴(영문·숫자·_-)만 받는다. 없으면 null(역할을 추정하지 않는다).
+ */
+function rowRole(intent: string | null | undefined): string | null {
+  if (!intent) return null;
+  const m = /^\s*(?:#+\s*)?역할\s*:\s*([A-Za-z][A-Za-z0-9_-]{0,30})/.exec(intent);
+  return m ? m[1] : null;
+}
+
+/**
  * T261222-18c8b0: 지시를 저장한 턴의 sessions 행 — user_directives 에는 세션 칸이 없다(스키마 그대로).
  * 저장 시각(created_at = 마지막으로 다시 말한 때) 뒤 12 시간 안의 행 중 **그 턴 요청(user_intent)에 지시 글이 든** 첫 행만 인정한다.
  * 글이 안 맞으면 null — 시각만으로 「이 세션」 이라고 추정하지 않는다.
@@ -317,7 +327,9 @@ function selectStateForCheckout(db: Database.Database, project: string, thisOrig
       via: viaWithBasis(row.summary_source, row.summary_basis), src: `sessions:${row.id}`, at: row.timestamp };
   };
   const tagged = (base: PickedState, from: string | null | undefined): PickedState => {
-    const tag = `⚠ not from this checkout (${checkoutLabel(here)}) — written in ${checkoutLabel(from)}; not this ${here === null ? 'checkout' : 'worktree'}'s last state`;
+    // T261222-e30ed3: 그 행의 요청 첫 줄이 `역할: <role>` (자동 작업 프롬프트)면 다른 자동 작업이라고 역할과 함께 적는다
+    const role = stateRole(db, project, base);
+    const tag = `⚠ not from this checkout (${checkoutLabel(here)}) — written in ${checkoutLabel(from)}${role ? ` by another automated task (role ${role})` : ''}; not this ${here === null ? 'checkout' : 'worktree'}'s last state`;
     return { ...base, meta: base.meta ? `${base.meta} · ${tag}` : tag };
   };
 
@@ -424,6 +436,21 @@ function stateCheckout(db: Database.Database, project: string, base: PickedState
     ? db.prepare(`${sel} WHERE id = ?`).get(Number(base.src.slice(9)))
     : db.prepare(`${sel} WHERE project = ? AND last_work = ? ORDER BY timestamp DESC, id DESC LIMIT 1`).get(project, base.text)) as Row;
   return rowCheckoutWithRoots(r?.file_coverage, r?.workspace_writes);
+}
+
+/** T261222-e30ed3: stateCheckout 과 같은 행을 찾아 그 행의 역할(rowRole) — 칸 없는 옛 DB·못 찾음 = null */
+function stateRole(db: Database.Database, project: string, base: PickedState): string | null {
+  try {
+    const cols = new Set((db.prepare('PRAGMA table_info(sessions)').all() as Array<{ name: string }>).map(c => c.name));
+    if (!cols.has('user_intent')) return null;
+    const r = (base.src?.startsWith('sessions:')
+      ? db.prepare('SELECT user_intent FROM sessions WHERE id = ?').get(Number(base.src.slice(9)))
+      : db.prepare('SELECT user_intent FROM sessions WHERE project = ? AND last_work = ? ORDER BY timestamp DESC, id DESC LIMIT 1').get(project, base.text)) as
+      { user_intent: string | null } | undefined;
+    return rowRole(r?.user_intent);
+  } catch {
+    return null;
+  }
 }
 
 // 2.8 (PB170-100 N3): 카드 조각의 원천 식별 — 원천마다 경로@sha1(못 읽었으면 결과)
@@ -780,8 +807,11 @@ function renderFileEvidence(row: {
         // T261222-82718c: 체크아웃 칸이 없는 행은 파일 루트(.ops-wt/<작업 ID>)로 보충
         const rowCo = hasEvidence ? rowCheckoutWithRoots(session.file_coverage, session.workspace_writes) : undefined;
         const otherCheckout = byCheckout ? rowCo !== here : here === null && typeof rowCo === 'string';
+        const role = hasEvidence ? rowRole(session.user_intent) : null;
         const tag = (markUnknown && session.run_origin !== 'loop' ? (session.run_origin === 'task' ? ' [origin task]' : ' [origin unknown]') : '')
-          + (otherCheckout ? ` [other checkout: ${checkoutLabel(rowCo)}]` : '');
+          + (otherCheckout ? ` [other checkout: ${checkoutLabel(rowCo)}]` : '')
+          // T261222-e30ed3: 요청 첫 줄이 `역할: <role>` 인 행(자동 작업 프롬프트)은 역할을 적는다 — 같은 체크아웃이라도 다른 역할의 작업일 수 있다
+          + (role ? ` [automated task · role ${role}]` : '');
         // 2.7.3 (PB165-200): 그 행의 생성 출처 — 칸이 없는 옛 DB·NULL 은 via unknown
         sessionLines.push(`- [${session.timestamp?.slice(0, 10) || '?'}]${tag} ${work} _(${viaWithBasis(session.summary_source, session.summary_basis)})_`);
 
