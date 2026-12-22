@@ -22,7 +22,7 @@ import { readRoutingDeclaration, recordAttribution, isWorkspaceRootCwd } from '.
 import { ensureSessionsDb } from '../db/bootstrap.js';
 import { filterTrackedPaths, partitionTrackedPaths, displayName } from '../utils/paths.js';
 import { migrateSchema } from '../db/migrate.js';
-import { readRunOrigin, readTaskKey } from '../utils/run-origin.js';
+import { readRunOrigin, readTaskKey, readScope } from '../utils/run-origin.js';
 import { writeActiveContext } from '../utils/active-context.js';
 import { acquireStopLock } from '../utils/stop-lock.js';
 import type { SummarySource } from '../utils/summary-source.js';
@@ -900,6 +900,8 @@ async function main() {
       checkout?: string | null;
       /** T261222-83e2af: 실행기가 넘긴 작업 키(PASSBATON_TASK_KEY) — 미설정이면 칸을 두지 않는다(기존 행과 같은 모양) */
       taskKey?: string;
+      /** T261222-a9c15a: 실행기가 넘긴 실행 범위(PASSBATON_SCOPE) — 미설정이면 칸을 두지 않는다(기존 행과 같은 모양) */
+      scope?: string;
     } = {
       source: 'none',
       observedVia: 'edit_write_hook',
@@ -908,6 +910,8 @@ async function main() {
     };
     const taskKey = readTaskKey();
     if (taskKey) coverage.taskKey = taskKey;
+    const scope = readScope();
+    if (scope) coverage.scope = scope;
 
 
 

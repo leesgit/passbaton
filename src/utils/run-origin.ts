@@ -94,6 +94,19 @@ export function readTaskRole(env: NodeJS.ProcessEnv = process.env): string | nul
   return v && /^[A-Za-z][A-Za-z0-9_-]{0,30}$/.test(v) ? v : null;
 }
 
+/**
+ * T261222-a9c15a (L-74 재발 · 자동 작업 간 소속): 실행기가 넘기는 **실행 범위**(선택 · 예: pbaudit · manager).
+ * 설정되면 Stop 훅이 sessions.file_coverage.scope 에 적고(스키마 변경 없음), SessionStart 는 State·Recent 를
+ * 같은 범위로 적힌 행**만**으로 제한한다 — 다른 범위(다른 자동 작업)의 결론을 「마지막 상태」 로 싣지 않게.
+ * 작업 키(PASSBATON_TASK_KEY)가 있으면 키가 앞선다. 미설정·빈 값·꼴이 틀린 값 = null(기존 동작). 꼴은 작업 키와 같다.
+ */
+export const SCOPE_ENV = 'PASSBATON_SCOPE';
+
+export function readScope(env: NodeJS.ProcessEnv = process.env): string | null {
+  const v = env[SCOPE_ENV]?.trim();
+  return v && /^[^\s\x00-\x1f\x7f]{1,120}$/.test(v) ? v : null;
+}
+
 /** DB 칸 값을 출처로. NULL·모르는 값 = unknown. */
 export function originOf(raw: unknown): RunOrigin {
   return raw === 'loop' ? 'loop' : raw === 'task' ? 'task' : 'unknown';
