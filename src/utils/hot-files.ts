@@ -29,6 +29,30 @@ export function hotFileLabels(paths: readonly string[]): string[] {
   }
 }
 
+/**
+ * T261222-427008: merge hot_paths rows that are the same file in different worktree copies
+ * (`<repo>/.ops-wt/<name>/src/x.ts` and `<repo>/src/x.ts`) or differ only by separator/case.
+ * Counts are summed; the result is sorted by count (desc, stable) and keeps the path without the
+ * `.ops-wt/<name>` part so labels read like the main checkout. Without this the card showed
+ * `session-start.ts` five times (one per worktree copy).
+ */
+export function mergeHotPaths<T extends { file_path: string; access_count: number }>(rows: readonly T[]): Array<{ file_path: string; access_count: number }> {
+  const merged = new Map<string, { file_path: string; access_count: number; order: number }>();
+  rows.forEach((r, order) => {
+    const segs = segmentsOf(r.file_path);
+    const wt = segs.findIndex(s => s.toLowerCase() === '.ops-wt');
+    const main = wt >= 0 && wt + 1 < segs.length ? [...segs.slice(0, wt), ...segs.slice(wt + 2)] : segs;
+    const path = main.join('/');
+    const key = path.toLowerCase();
+    const prev = merged.get(key);
+    if (prev) prev.access_count += r.access_count;
+    else merged.set(key, { file_path: path, access_count: r.access_count, order });
+  });
+  return [...merged.values()]
+    .sort((a, b) => b.access_count - a.access_count || a.order - b.order)
+    .map(({ file_path, access_count }) => ({ file_path, access_count }));
+}
+
 /** PreCompact 복구 카드의 Hot files 줄 — SessionStart 와 같은 이름 규칙(역슬래시 분리 · 겹침 구별). */
 export function hotFilesRecoveryLine(paths: readonly string[]): string {
   return `**Hot files**: ${hotFileLabels(paths).join(', ')}`;

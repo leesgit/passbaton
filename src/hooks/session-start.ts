@@ -21,7 +21,7 @@ import { readRunOrigin, readTaskKey, readTaskId, readOpsTaskId, readTaskRole, re
 import { viaWithBasis } from '../utils/summary-source.js';
 import { readRoutingDeclaration, releaseCommand, routedBlock, currentRoute, routeClearedBlock, isWorkspaceRootCwd, routeRowId, recordAttribution } from '../utils/routing.js';
 import { staleAge, directiveAge, freshAgo } from '../utils/db-age.js';
-import { hotFileLabels } from '../utils/hot-files.js';
+import { hotFileLabels, mergeHotPaths } from '../utils/hot-files.js';
 
 interface SessionInput {
   cwd?: string;
@@ -1920,10 +1920,11 @@ function renderFileEvidence(row: {
       led.omit('hot-files', directiveSkip);
     } else try {
       if (isEnabled('hotPathPrewarm', workspaceRoot) && tokenBudget > 20) {
-        const hot = db.prepare(
+        // T261222-427008: read more rows, merge worktree copies of the same file (sum counts), then keep 5
+        const hot = mergeHotPaths(db.prepare(
           `SELECT file_path, access_count FROM hot_paths
-           WHERE project = ? ORDER BY access_count DESC LIMIT 5`
-        ).all(project) as Array<{ file_path: string; access_count: number }>;
+           WHERE project = ? ORDER BY access_count DESC LIMIT 50`
+        ).all(project) as Array<{ file_path: string; access_count: number }>).slice(0, 5);
         if (hot.length > 0) {
           // Windows 경로(역슬래시)도 파일명만 — 전에는 전체 절대 경로가 그대로 나갔다.
           // 이름이 겹치면(index.html 여러 개 등) 상위 폴더를 겹치지 않을 때까지 붙인다.
