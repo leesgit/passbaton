@@ -785,12 +785,18 @@ function loadContext(dbPath: string, project: string, source?: string, projectPa
             : '📍 **Record from another run** (automated session — written by an earlier run, not this run\'s own last state; this run\'s task prompt is the source of truth)';
         }
       }
+      // T261222-19329a (L-74 재발 · 표본 2/7): 신호 없는 본체 cwd 세션(pbaudit 등 · origin unknown · 헤드리스 아님)은 역할이 적힌 다른 자동 작업의
+      //   결론이 meta 꼬리표만 단 채 「📍 **State**」 라벨로 실렸다. 그 기록이 자동 작업 프롬프트에서 왔으면 라벨에 「이전 작업 기록」 이라고 적는다 —
+      //   기록 쪽 사실(역할이 적힌 요청)이라 사람 세션에서도 맞는 말이다. 역할 없는 기록(사람 세션)은 기존 라벨 그대로. 기록은 그대로 · 노출만.
+      const otherTaskRole = stateOrigin === 'unknown' && !isHeadless() && !stateKey && picked.src !== 'none' && !picked.own && !picked.keyed
+        ? stateRole(db, readProject, picked) : null;
       const stateLabel = picked.keyed ? '📍 **Earlier state of this task** (same task key — written by an earlier run of this task; this task\'s prompt is the source of truth)'
         : stateKey ? '📍 **State of this task**'
         : picked.own ? '📍 **Earlier state of this run** (same session ID — written before this resume; this task\'s prompt is the source of truth)'
         : stateOrigin === 'task' ? '📍 **Last state of another task (not this one)** (independent automated task — this task\'s prompt is the source of truth)'
         : loopLabel ? loopLabel
         : isHeadless() ? '📍 **Record from another run** (headless/automated session — not this run\'s state; this run\'s task prompt is the source of truth)'
+        : otherTaskRole ? `📍 **Previous task record (another automated task · role ${otherTaskRole})** (not this session's last state — check the request before acting on it)`
         : card?.anyRead ? '📍 **Last recorded state** (DB · may be stale — the resume card above wins)'
         : source === 'compact' ? '📍 **Last recorded state** (DB · from the last Stop, not from this compaction)'
         : '📍 **State**';

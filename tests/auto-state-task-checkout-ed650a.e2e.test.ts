@@ -79,6 +79,18 @@ describe.skipIf(!built)('T261222-ed650a 신호 없는 자동 작업 — 다른 �
     expect(out).toContain('[automated task · role manager]');
   });
 
+  // T261222-19329a (L-74 재발 · 표본 2/7): meta 꼬리표만으로는 「📍 **State**」 라벨이 이 세션의 상태로 읽혔다 — 라벨 자체가 「이전 작업 기록」
+  it('본체 cwd · 신호 없음 · 역할이 적힌 A 결론 → 라벨이 「Previous task record」 · 「📍 **State**」 아님', () => {
+    for (const a of ['mgr', 'dev'] as const) {
+      const s = stateLine(card('main', 'T261222-bbbbbb', a));
+      expect(s, a).toContain(a === 'mgr' ? A_MGR : A_DEV);
+      expect(s, a).toContain(`📍 **Previous task record (another automated task · role ${a === 'mgr' ? 'manager' : 'developer'})**`);
+      expect(s, a).not.toMatch(/^📍 \*\*State\*\*/);
+    }
+    // 사람 세션 기록(역할 없음)은 기존 라벨 그대로
+    expect(stateLine(card('main', 'feature-x', 'human'))).toMatch(/^📍 \*\*State\*\*: /);
+  });
+
   it('작업 사본 cwd · 신호 없음 · 다른 작업 사본 developer A 결론 → 다른 작업·역할 꼬리표', () => {
     const s = stateLine(card('wt', 'T261222-bbbbbb', 'dev'));
     expect(s).toContain('⚠ not from this checkout (worktree T261222-bbbbbb) — written in worktree T261222-aaaaaa (other task) by another automated task (role developer)');
