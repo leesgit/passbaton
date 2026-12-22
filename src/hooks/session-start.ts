@@ -386,6 +386,28 @@ function newerSessionCounts(db: Database.Database, project: string, thisOrigin: 
 }
 
 /**
+ * T261222-68bb92 (L-74 24h 미만 재발): Recent Sessions 와 같은 거름(loop 제외 · 글 거름)으로 가장 새 기록 시각.
+ *   newerSessionCounts 의 두 경고가 다 빠지는 경우(칸 없는 옛 DB · 같은 체크아웃 State 등)에도 「State 뒤에 기록이 더 있다」 를 적기 위한 값.
+ *   State 와 같은 글의 행(같은 Stop 이 몇 초 차이로 적은 것)은 「뒤 기록」 이 아니므로 뺀다.
+ */
+function newestRecentAt(db: Database.Database, project: string, thisOrigin: RunOrigin, stateText: string): string | null {
+  const cols = new Set((db.prepare('PRAGMA table_info(sessions)').all() as Array<{ name: string }>).map(c => c.name));
+  const hideLoop = cols.has('run_origin') && thisOrigin !== 'loop';
+  const row = db.prepare(`
+    SELECT MAX(timestamp) AS newest FROM sessions
+    WHERE project = ?
+      ${hideLoop ? "AND COALESCE(run_origin, 'unknown') != 'loop'" : ''}
+      AND last_work NOT IN ('Session ended', 'Session work completed', 'Session started', '')
+      AND length(last_work) > 15
+      AND last_work != ?
+  `).get(project, stateText) as { newest: string | null } | undefined;
+  return row?.newest ?? null;
+}
+
+/** DB 시각 비교용: ISO(`T`·`Z`·밀리초)와 `YYYY-MM-DD HH:MM:SS` 를 같은 꼴로 */
+const dbTimeKey = (t: string): string => t.replace('T', ' ').slice(0, 19);
+
+/**
  * L-76: selectState 가 고른 State 가 어느 체크아웃 행에서 왔나(rowCheckout 과 같은 값 규칙)
  * T261222-ca81e4 (L-74 하위): 체크아웃 칸 없는 행은 파일 루트(.ops-wt/<작업 ID>)로 보충 — Recent·files 와 같은 규칙(rowCheckoutWithRoots).
  *   전엔 칸 없는 다른 작업 폴더 행이 「checkout unknown」 이 되어 본체 cwd 에선 표시 없이, 워크트리 cwd 에선 출처 없이 실렸다.
@@ -547,7 +569,12 @@ function loadContext(dbPath: string, project: string, source?: string, projectPa
       //   같은 체크아웃 행에서 고른 State(L-76)는 그 체크아웃의 기록이 맞으니 뺀다
       const fromThisCheckout = picked.meta?.includes(' · this checkout (') ?? false;
       const otherNote = newer.other > 0 && !fromThisCheckout ? `\n⚠ **May be another task's record** — ${newer.other} newer session record(s) (newest ${newer.newest ? newer.newest.slice(0, 16) : '?'} DB time) did not become this State; Recent Sessions is newer than this. Check the repo before acting on it.` : '';
-      const stateBlock = `${stateLabel}: ${picked.text}${tail ? ` _(${tail})_` : ''}${stale}${idleNote}${otherNote}` + (picked.blockers ? `\n🚧 **Blocker**: ${picked.blockers}` : '');
+      // T261222-68bb92 (L-74 24h 미만 재발): 위 두 줄이 다 빠져도 State 시각 < 가장 새 Recent 시각이면 한 줄 — 같은 시각이면 없음
+      const newestRecent = !idleNote && !otherNote && picked.src !== 'none' && picked.at ? newestRecentAt(db, readProject, stateOrigin, picked.text) : null;
+      const laterNote = newestRecent && picked.at && dbTimeKey(picked.at) < dbTimeKey(newestRecent)
+        ? `\n⚠ **Newer sessions exist** — newest Recent record ${dbTimeKey(newestRecent).slice(0, 16)} (DB time) is later than this State; this State is from an earlier turn. See Recent Sessions for what ran since.`
+        : '';
+      const stateBlock = `${stateLabel}: ${picked.text}${tail ? ` _(${tail})_` : ''}${stale}${idleNote}${otherNote}${laterNote}` + (picked.blockers ? `\n🚧 **Blocker**: ${picked.blockers}` : '');
       const cost = estimateTokens(stateBlock);
       if (tokenBudget > cost) {
         lines.push(led.add('state', stateBlock, picked.src));
