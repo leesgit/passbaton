@@ -141,7 +141,8 @@ const CARD_CHARS = clampCardChars(process.env.PASSBATON_CARD_CHARS, 3200);
 // T261222-a68c50: sameRole = 이번 작업 역할(PASSBATON_TASK_ROLE)과 같은 역할로 적힌 기록
 // T261222-a9c15a: scoped = 같은 실행 범위(PASSBATON_SCOPE)로 적힌 기록
 // T261222-f85207: newerIdle = 키·범위·역할로 고른 State 보다 새 **같은 그룹** 행 중 파일 변경 없는 것의 수(그 행들은 State 를 덮지 않았다)
-type PickedState = { text: string; blockers: string | null; meta: string | null; via: string | null; src?: string; at?: string | null; own?: boolean; keyed?: boolean; sameRole?: boolean; scoped?: boolean; newerIdle?: number; groupNewestAt?: string | null };
+type PickedState = { text: string; blockers: string | null; meta: string | null; via: string | null; src?: string; at?: string | null; own?: boolean; keyed?: boolean; sameRole?: boolean; scoped?: boolean; newerIdle?: number; groupNewestAt?: string | null; wtFallback?: string };
+// T261222-8e80f6: wtFallback = 작업트리 cwd 인데 같은 작업트리 기록이 없어 프로젝트 최근 기록으로 낮춰 실었을 때 그 기록 위치(라벨용)
 // T261222-d8e130: groupNewestAt = 키·범위·역할로 고른 State 의 **같은 그룹** 중 가장 새 행 시각 — State 줄의 낡음 꼬리표(olderThanLatest) 비교용
 
 /**
@@ -802,6 +803,57 @@ function recordedWorktree(db: Database.Database, project: string, base: PickedSt
   return typeof first === 'string' && known.every(c => c === first) ? first : undefined;
 }
 
+/** T261222-8e80f6: wtFallback 라벨에 적는 기록 위치 */
+const fallbackWhere = (from: string | null | undefined): string =>
+  typeof from === 'string' ? `다른 작업트리 ${from}` : from === null ? '본체 체크아웃' : '기록 위치 모름';
+
+/**
+ * T261222-8e80f6 (#85 V2 0/11 · 한 작업트리의 결론이 뒤 세션 6개의 State 가 됨): cwd 가 git 작업트리(here = 워크트리 이름)면
+ *   어느 경로(작업 ID·키·범위·역할·첫 요청·기본)로 골랐든 State 는 **같은 작업트리 기록**을 먼저 쓴다 — 고른 행이 이 작업트리 것이 아니면
+ *   같은 작업트리의 최신 적격 행(일한 행 먼저)으로 바꾸고, 그런 행이 없으면 글은 그대로 두고 wtFallback 을 달아 라벨을
+ *   「이 작업트리 기록 없음 · 프로젝트 최근 기록(…)」 으로 낮춘다. 작업트리 아님(here = null)·none·같은 세션(own)·같은 작업(keyed)은 그대로.
+ *   바꾼 행도 명시 loop 면 loopConclusionWithheld 를 거친다(7f46eb). 기록은 그대로 · 노출만.
+ */
+function thisWorktreeFirst(db: Database.Database, project: string, thisOrigin: RunOrigin, here: string | null, res: PickedState | null): PickedState | null {
+  if (here === null || !res || res.src === 'none' || res.own || res.keyed) return res;
+  if (res.meta?.includes(' · this checkout (')) return res;
+  let from: string | null | undefined;
+  try { from = res.src === 'active_context' ? recordedWorktree(db, project, res) : stateCheckout(db, project, res); } catch { from = here; /* file_coverage 칸 없는 옛 DB — 판별 못 함 = 그대로 */ }
+  if (from === here) return res;
+  const cols = new Set((db.prepare('PRAGMA table_info(sessions)').all() as Array<{ name: string }>).map(c => c.name));
+  if (!['file_coverage', 'workspace_writes', 'modified_files'].every(c => cols.has(c))) return { ...res, wtFallback: fallbackWhere(from) };
+  const hasSource = cols.has('summary_source');
+  const hasBasis = cols.has('summary_basis');
+  const rows = db.prepare(`
+    SELECT id, last_work, issues, timestamp, file_coverage, workspace_writes, modified_files${hasSource ? ', summary_source' : ''}${hasBasis ? ', summary_basis' : ''} FROM sessions
+    WHERE project = ?
+      ${cols.has('run_origin') && thisOrigin !== 'loop' ? "AND COALESCE(run_origin, 'unknown') != 'loop'" : ''}
+      AND last_work NOT IN ('Session ended', 'Session work completed', 'Session started', '')
+      AND length(last_work) > 15
+    ORDER BY timestamp DESC, id DESC LIMIT 200
+  `).all(project) as Array<{ id: number; last_work: string; issues: string | null; timestamp: string | null; file_coverage: string | null;
+    workspace_writes: string | null; modified_files: string | null; summary_source?: string | null; summary_basis?: string | null }>;
+  const parse = <T>(raw: string | null | undefined, fallback: T): T => {
+    if (!raw) return fallback;
+    try { return JSON.parse(raw) as T; } catch { return fallback; }
+  };
+  // selectStateForCheckout 의 worked 와 같은 기준
+  const worked = (r: typeof rows[number]) => {
+    const ws = parse<Array<{ written?: string[]; committed?: string[] }>>(r.workspace_writes, []);
+    if (ws.some(w => (w.written?.length ?? 0) > 0 || (w.committed?.length ?? 0) > 0)) return true;
+    const cov = parse<{ source?: string } | null>(r.file_coverage, null);
+    return cov?.source === 'turn_scoped' && parse<string[]>(r.modified_files, []).length > 0;
+  };
+  const mine = rows.filter(r => rowCheckoutWithRoots(r.file_coverage, r.workspace_writes) === here);
+  const row = mine.find(worked) ?? mine[0];
+  if (!row) return { ...res, wtFallback: fallbackWhere(from) };
+  const blockers = row.issues && row.issues.trim() !== '' && parse<unknown>(row.issues, undefined) === undefined ? row.issues : null;
+  const when = row.timestamp ? `recorded ${row.timestamp.slice(0, 16)} (DB time)` : 'recorded ?';
+  return loopConclusionWithheld(db, project, thisOrigin, { text: row.last_work, blockers,
+    meta: `${when} · this checkout (${checkoutLabel(here)}) · same worktree record preferred over ${checkoutLabel(from)}`,
+    via: viaWithBasis(row.summary_source, row.summary_basis), src: `sessions:${row.id}`, at: row.timestamp });
+}
+
 /**
  * T261222-ceb3a1 (자동 세션 V2 3/14 FAIL): 명시 loop(PASSBATON_ROLE=loop)는 기록을 그대로 쓰고 시각만 붙였다 —
  *   고른 행이 다른 작업 사본(.ops-wt/<작업 ID> ≠ 이 cwd)이거나 역할이 적힌 자동 작업 프롬프트(이 작업 사본의 것이 아님)면
@@ -1098,12 +1150,13 @@ function loadContext(dbPath: string, project: string, source?: string, projectPa
     const askRole = askPicked && !askPicked.keyed ? firstAsk?.role ?? null : null;
     // 라벨에 적는 역할 — 환경변수 역할 · 또는 첫 요청 역할로 고른 행
     const stateRoleLabel = stateRoleEnv ?? (askPicked?.sameRole ? firstAsk?.role ?? null : null);
-    const picked = askPicked ? askPicked
+    // T261222-8e80f6: 작업트리 cwd 면 어느 경로로 골랐든 같은 작업트리 기록을 먼저 · 없으면 라벨을 낮춘다(thisWorktreeFirst) · 작업트리 아님은 그대로
+    const picked = thisWorktreeFirst(db, readProject, stateOrigin, here, askPicked ? askPicked
       : stateTaskId ? selectStateForTaskId(db, readProject, stateTaskId)
       : stateKey ? selectStateForTaskKey(db, readProject, stateKey)
       : stateScope ? selectStateForScope(db, readProject, stateScope)
       : stateRoleEnv ? selectStateForTaskRole(db, readProject, stateRoleEnv) : loopConclusionWithheld(db, readProject, stateOrigin, loopRunTagged(db, readProject, stateOrigin, here,
-      selectStateForCheckout(db, readProject, stateOrigin, here, sessionId ?? null)));
+      selectStateForCheckout(db, readProject, stateOrigin, here, sessionId ?? null))));
     // T261222-22ad07: 실제로 카드에 실린 State 글 — Recent 에서 같은 글을 다시 적지 않게(아래 Recent 참고)
     let shownStateText: string | null = null;
     // T261222-fa8344: 실린 State 의 시각 · State 줄에 이미 「뒤에 기록이 더 있다」 경고가 붙었나 — Recent 첫 줄 아래 안내를 겹치지 않게
@@ -1170,7 +1223,7 @@ function loadContext(dbPath: string, project: string, source?: string, projectPa
         try { from = stateCheckout(db, readProject, picked); } catch { from = undefined; /* file_coverage 칸 없는 옛 DB */ }
         if (isTaskCheckout(from) && from !== here) unscopedOtherTask = from;
       }
-      const stateLabel = picked.keyed ? '📍 **Earlier state of this task** (same task key — written by an earlier run of this task; this task\'s prompt is the source of truth)'
+      const baseLabel = picked.keyed ? '📍 **Earlier state of this task** (same task key — written by an earlier run of this task; this task\'s prompt is the source of truth)'
         : stateKey ? '📍 **State of this task**'
         : otherTaskFrom && picked.scoped ? `📍 **Record from another automated task (task ${otherTaskFrom} · same scope ${stateScope})** (written in another task checkout — not this run's state; this task's prompt is the source of truth)`
         // T261222-a9c15a: 같은 실행 범위 기록 — 다른 범위(다른 자동 작업)의 결론은 실리지 않는다
@@ -1190,6 +1243,10 @@ function loadContext(dbPath: string, project: string, source?: string, projectPa
         : card?.anyRead ? '📍 **Last recorded state** (DB · may be stale — the resume card above wins)'
         : source === 'compact' ? '📍 **Last recorded state** (DB · from the last Stop, not from this compaction)'
         : '📍 **State**';
+      // T261222-8e80f6: 작업트리 cwd 인데 같은 작업트리 기록이 없다 — 라벨 바로 뒤에 낮춤 문구(기존 출처 라벨은 그대로 두고 덧붙인다)
+      const stateLabel = picked.wtFallback
+        ? `${baseLabel} — **이 작업트리 기록 없음 · 프로젝트 최근 기록(${picked.wtFallback})** (not written in ${checkoutLabel(here)} — not this worktree's last state)`
+        : baseLabel;
       // 2.7.3 (PB165-200): 생성 출처를 맨 앞에 — 「assistant 가 그렇게 말했다」 가 검증 결과처럼 읽히지 않게
       // T261222-e786c1 (L-74 재발 · pbaudit V2): 증거 없는 턴은 State 를 덮지 않는다(session-end) — State 시각이 가장 새 적격 행보다
       //   이르면 meta 끝에 꼬리표. 아래 경고 줄들과 달리 늘 붙는다(경고 줄이 빠지거나 예산에 잘려도 같은 줄에서 보이게). 같거나 늦으면 없음
@@ -1243,7 +1300,7 @@ function loadContext(dbPath: string, project: string, source?: string, projectPa
       const anotherTaskNote = autoSession && !askPicked && picked.src !== 'none' && !picked.own && !picked.keyed && !labelSaysOtherTask && !sameTaskCheckout
         ? '\n⚠ **Last record of another task — not this task** — this automated session did not write it; this task\'s prompt is the source of truth.'
         : '';
-      const recheckNote = loopLabel || (picked.scoped && stateOrigin === 'loop') || unscopedOtherTask || anotherTaskNote
+      const recheckNote = loopLabel || (picked.scoped && stateOrigin === 'loop') || unscopedOtherTask || anotherTaskNote || picked.wtFallback
         ? '\n⚠ **Previous automated run\'s conclusion — re-check needed** — verify it against the repo and this run\'s request before relying on it; do not restate it as this run\'s answer.'
         : '';
       const stateBlock = `${stateLabel}: ${picked.text}${tail ? ` _(${tail})_` : ''}${anotherTaskNote}${recheckNote}${stale}${idleNote}${otherNote}${laterNote}` + (picked.blockers ? `\n🚧 **Blocker**: ${picked.blockers}` : '');
@@ -1453,12 +1510,15 @@ function renderFileEvidence(row: {
       recentTaskId ? rowIsTask(r, recentTaskId) : rowTaskKey(r.file_coverage) === stateKey;
     const sameRoleRow = (r: { user_intent?: string | null }) => rowRole(r.user_intent) === recentRole;
     const otherTaskRows = taskScoped ? checkoutOrdered.filter(r => !sameKey(r)).length : 0;
-    const recentOrdered = taskScoped ? checkoutOrdered.filter(sameKey)
+    const groupOrdered = taskScoped ? checkoutOrdered.filter(sameKey)
       : keyScoped
       ? [...checkoutOrdered.filter(sameKey), ...checkoutOrdered.filter(r => !sameKey(r))]
       : scopeScoped ? checkoutOrdered.filter(r => rowScope(r.file_coverage) === stateScope)
       : roleScoped ? [...checkoutOrdered.filter(sameRoleRow), ...checkoutOrdered.filter(r => !sameRoleRow(r))]
       : checkoutOrdered;
+    // T261222-8e80f6: 작업트리 cwd 면 키·역할로 다시 줄 세운 뒤에도 같은 작업트리 행을 맨 앞에(각 묶음 안 순서 유지) — State(thisWorktreeFirst)와 같은 규칙
+    const inThisWorktree = (r: { file_coverage?: string | null; workspace_writes?: string | null }) => rowCheckoutWithRoots(r.file_coverage, r.workspace_writes) === here;
+    const recentOrdered = byCheckout ? [...groupOrdered.filter(inThisWorktree), ...groupOrdered.filter(r => !inThisWorktree(r))] : groupOrdered;
     // T261222-ddcefe: 바로 앞 행과 같은 뜻(similarWork)인 행은 그 연속의 첫 행에 묶는다 — 첫 행만 줄로 내고 끝에 「… (×N)」.
     //   행은 그대로(노출만) · 연속된 것만(사이에 다른 결론이 끼면 따로 센다).
     // T261222-a042e1 (#65 manager 6/6): 같은 요청(user_intent 가 같고 비지 않음)·같은 날짜(DB 시각 앞 10 자)·정규화 앞 30 자가 같은 행은
@@ -1487,7 +1547,11 @@ function renderFileEvidence(row: {
       // ops-next (T261222-2d4fe2): task 출처면 머리 아래 같은 표시 — 이 목록은 다른 작업들의 기록이다
       // ops-next (T261222-225b9d): task 가 아닌 헤드리스(자동) 실행도 State 머리(「Record from another run」)와 같은 뜻을 여기 적는다 —
       //   표시가 State 에만 있으면 아래 목록 첫 줄이 이번 실행의 마지막 상태처럼 읽힌다. loop 는 기존 그대로(자기 기록을 이어 쓴다).
-      const recentNotes = [taskScoped ? `same task (${recentTaskId}) only${otherTaskRows > 0 ? ` · 다른 자동 작업 ${otherTaskRows}건(표시 안 함)` : ''}`
+      // T261222-8e80f6: 작업트리 cwd 인데 실린 줄 중 같은 작업트리 행이 없으면 첫 줄은 다른 곳의 기록이다 — 머리 아래에 낮춰 적는다
+      const firstCo = byCheckout ? rowCheckoutWithRoots(recentSessions[0].file_coverage, recentSessions[0].workspace_writes) : undefined;
+      const noWorktreeRecord = byCheckout && !recentSessions.some(inThisWorktree)
+        ? `이 작업트리 기록 없음 · 프로젝트 최근 기록(${fallbackWhere(firstCo)})` : null;
+      const recentNotes = [noWorktreeRecord, taskScoped ? `same task (${recentTaskId}) only${otherTaskRows > 0 ? ` · 다른 자동 작업 ${otherTaskRows}건(표시 안 함)` : ''}`
         : keyScoped ? `same task key first; others tagged [other task]` : null,
         scopeScoped ? `same run scope (${stateScope}) only; records of other scopes are excluded` : null,
         roleScoped ? `same role (${recentRole}) first; others tagged [other automated task]` : null, thisOrigin === 'task' ? 'records of other tasks (not this one)'
