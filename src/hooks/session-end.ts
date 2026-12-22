@@ -1398,7 +1398,8 @@ async function main() {
       ? JSON.stringify({ ...(lastWorkBasis as Omit<SummaryBasis, 'turn'>), turn: turnId ?? null } satisfies SummaryBasis)
       : null;
     if (hasBasisColumn) insertCols.push('summary_basis');
-    const runOrigin = readRunOrigin();
+    // T261222-b6f902: ROLE 이 없어도 ops-hub 작업 사본 cwd(.ops-wt/<작업>)면 loop 로 적는다 — SessionStart 판정과 같은 규칙
+    const runOrigin = readRunOrigin(process.env, cwd);
 
     const dedupWhere = turnId && hasTurnColumns
       ? 'project = ? AND session_id IS ? AND prompt_id = ?'

@@ -24,12 +24,29 @@ export const ORIGIN_ENV = 'PASSBATON_ROLE';
  */
 export const HEADLESS_AS_LOOP_ENV = 'PASSBATON_HEADLESS_AS_LOOP';
 
-/** 환경에서 이번 프로세스의 출처를 읽는다. 앞뒤 공백만 허용 — 대소문자는 엄격하다. */
-export function readRunOrigin(env: NodeJS.ProcessEnv = process.env): RunOrigin {
+/**
+ * T261222-b6f902 (L-74 재발 3/7 · pbaudit #43): ops-hub 작업 사본 cwd(`…\.ops-wt\<작업>` · `…/.ops-wt/<작업>`).
+ * ops-hub 는 `PASSBATON_ROLE` 을 넘기지 않는다 — 그런 사본에서 도는 세션은 자동 작업이므로 loop 로 본다.
+ * 바로 아래 조각이 작업 ID 꼴(`T261222-abcdef` · session-start 의 isTaskCheckout 과 같은 꼴)일 때만 — 사람이 만든
+ * `.ops-wt/feature-x` 같은 워크트리는 사람 세션 그대로(T261222-2812e2 계약). 사본 안 하위 폴더 cwd 도 같다.
+ */
+const OPS_WORKTREE_RE = /[\\/]\.ops-wt[\\/]T\d{6}-[0-9a-f]{6}(?:[\\/]|$)/i;
+
+export function isOpsWorktreeCwd(cwd: string | null | undefined): boolean {
+  return typeof cwd === 'string' && OPS_WORKTREE_RE.test(cwd);
+}
+
+/**
+ * 환경에서 이번 프로세스의 출처를 읽는다. 앞뒤 공백만 허용 — 대소문자는 엄격하다.
+ * cwd(선택 · 훅 입력의 cwd): `PASSBATON_ROLE` 이 미설정·빈 값이고 cwd 가 ops-hub 작업 사본이면 loop.
+ * 명시된 다른 값(`chat` · `Loop` …)은 덮지 않는다. cwd 를 주지 않으면 기존 계약 그대로(process.cwd() 를 몰래 읽지 않는다).
+ */
+export function readRunOrigin(env: NodeJS.ProcessEnv = process.env, cwd?: string | null): RunOrigin {
   const v = env[ORIGIN_ENV];
   if (typeof v === 'string' && v.trim() === 'loop') return 'loop';
   if (typeof v === 'string' && v.trim() === 'task') return 'task';
   const unset = v === undefined || v.trim() === '';
+  if (unset && isOpsWorktreeCwd(cwd)) return 'loop';
   const optIn = env[HEADLESS_AS_LOOP_ENV]?.trim() === '1';
   return unset && optIn && isHeadless(env) ? 'loop' : 'unknown';
 }

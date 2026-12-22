@@ -200,7 +200,7 @@ async function main() {
     // 사용자 지시사항
     try {
       const nowMs = Date.now();
-      const automated = readRunOrigin() !== 'unknown';
+      const automated = readRunOrigin(process.env, cwd) !== 'unknown';
       const directives = (db.prepare(`
         SELECT directive, priority, context, created_at FROM user_directives
         WHERE project = ?

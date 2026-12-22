@@ -614,7 +614,9 @@ function loadContext(dbPath: string, project: string, source?: string, projectPa
   led: InjectLedger = new InjectLedger('session-start', '', null)): string | null {
   // 재개 카드는 DB 가 없어도 낸다 — 정본은 레포에 있다.
   // 2.7.3 (PB154-C): 출처가 loop 이고 프로젝트 설정이 loopCard: "minimal" 일 때만 최소 카드(그 판단은 카드 쪽이 한다)
-  const card = projectPath ? buildResumeCard(projectPath, CARD_CHARS, { origin: readRunOrigin() }) : null;
+  // T261222-b6f902: PASSBATON_ROLE 이 없어도 cwd 가 ops-hub 작업 사본(.ops-wt/<작업>)이면 loop — 아래 출처 판정은 모두 이 값을 쓴다
+  const runOrigin = readRunOrigin(process.env, hookCwd || process.cwd());
+  const card = projectPath ? buildResumeCard(projectPath, CARD_CHARS, { origin: runOrigin }) : null;
   if (!fs.existsSync(dbPath)) {
     return card ? `${led.add('header', `# ${project} - Session Resumed\n`)}\n${led.add('card', card.text, cardIds(card))}` : null;
   }
@@ -730,7 +732,7 @@ function loadContext(dbPath: string, project: string, source?: string, projectPa
     // 2.7.3 (reply-156 PB156-100): 대화 카드(현재 출처 ≠ loop)는 확인된 loop 기록을 State 로 쓰지 않는다 — selectState 참고.
     // L-76: 워크트리 cwd 면 같은 체크아웃의 기록을 먼저 · 본체 cwd(here=null)는 기존 그대로
     const here = checkoutId(hookCwd || process.cwd());
-    const stateOrigin = readRunOrigin();
+    const stateOrigin = runOrigin;
     // T261222-79e07a: 본체 cwd 자동 작업은 같은 세션 ID(같은 ops-hub 작업의 재개) 기록을 이 작업의 State 로
     // T261222-ceb3a1: loop 는 고른 기록이 다른 작업 사본·다른 자동 작업 것이면 꼬리표
     // T261222-83e2af: 작업 키(PASSBATON_TASK_KEY)가 있으면 같은 키 기록만 · 없으면 기존 그대로
@@ -931,7 +933,7 @@ function renderFileEvidence(row: {
     // 2.7.3 (reply-154 PB154-B): 대화 카드에서는 **확인된 loop 행만** 뺀다 — 출처 필터를 먼저(WHERE) 걸고 LIMIT 3.
     //   ⛔ 먼저 3 개를 뽑고 빼면 최신 loop 행이 슬롯을 먹어 대화 칸이 빈다. 행은 지우지 않는다(노출만 바꾼다).
     //   현재 세션이 loop 면 기존 동작 그대로. unknown(옛 행 포함)은 남기되 표시한다 — 과거 랄프 잡음이 사라졌다고 하지 않는다.
-    const thisOrigin = readRunOrigin();
+    const thisOrigin = runOrigin;
     const hasOrigin = sessionCols.has('run_origin');
     const hideLoop = thisOrigin !== 'loop' && hasOrigin;
     const markUnknown = thisOrigin !== 'loop';
@@ -1045,8 +1047,8 @@ function renderFileEvidence(row: {
     // T261222-2812e2 (pbaudit #31 V4 12/12 FAIL): ROLE=loop · cwd 가 ops-hub 작업 사본(.ops-wt/<작업 ID>)이어도 같다 —
     //   헤드리스·task 신호 없이 도는 자동 작업에 이미 끝난 사람 세션 🔴 지시가 실렸다. 사람 세션(신호 없음 · 본체·사람 워크트리)은 그대로.
     const directiveSkip = isHeadless() ? 'headless-run'
-      : readRunOrigin() === 'task' ? 'task-run'
-      : readRunOrigin() === 'loop' ? 'loop-run'
+      : runOrigin === 'task' ? 'task-run'
+      : runOrigin === 'loop' ? 'loop-run'
       : isTaskCheckout(here) ? 'task-checkout'
       : null;
     if (directiveSkip) {

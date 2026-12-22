@@ -935,7 +935,8 @@ async function handleTool(name: string, args: Record<string, unknown>): Promise<
         let directives: Array<{ directive: string; priority: string; created_at: string | null }> = [];
         // T261222-33e466: PASSBATON_ROLE=loop·task(자동 실행)에는 싣지 않는다 — session-start 훅 카드(loop-run·task-run)와 같은 계약.
         //   사람 세션의 🔴 지시가 자동 작업에 이번 작업처럼 보였다. 사람 세션(신호 없음)은 그대로.
-        if (readRunOrigin() === 'unknown') try {
+        //   T261222-b6f902: ops-hub 작업 사본(.ops-wt/<작업>)에서 뜬 서버도 loop 로 본다(ROLE 미설정 시)
+        if (readRunOrigin(process.env, process.cwd()) === 'unknown') try {
           directives = db.prepare(`
             SELECT directive, priority, created_at FROM user_directives
             WHERE project = ? ORDER BY priority DESC, created_at DESC LIMIT 10

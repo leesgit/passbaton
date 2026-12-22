@@ -129,6 +129,32 @@ describe('ops-next PASSBATON_ROLE=task — 독립 자동 작업 (T261222-2d4fe2)
   });
 });
 
+describe('T261222-b6f902 ROLE 없음 + ops-hub 작업 사본 cwd(.ops-wt/<작업 ID>) → loop', () => {
+  it('env 없음 + .ops-wt 작업 사본 cwd(Windows·POSIX·하위 폴더) → loop', () => {
+    for (const cwd of [
+      'C:\\Users\\u\\repo\\.ops-wt\\T261222-b6f902',
+      'C:\\Users\\u\\repo\\.ops-wt\\T261222-b6f902\\src\\hooks',
+      '/home/u/repo/.ops-wt/T261222-abcdef',
+      '/home/u/repo/.ops-wt/T261222-abcdef/apps/game',
+    ]) {
+      expect(readRunOrigin({}, cwd), cwd).toBe('loop');
+      expect(readRunOrigin({ PASSBATON_ROLE: ' ' }, cwd), cwd).toBe('loop');
+    }
+  });
+  it('일반 cwd · 사람 워크트리 이름 · cwd 미지정 → unknown', () => {
+    for (const cwd of [undefined, null, '', 'C:\\Users\\u\\repo', '/home/u/repo/apps/game',
+      'C:\\Users\\u\\repo\\.ops-wt\\feature-x', '/home/u/repo/.ops-wt/T1', '/home/u/repo/.ops-wt', '/home/u/repo/x.ops-wt/T261222-abcdef',
+      '/home/u/repo/.ops-wt/T261222-abcdef0']) {
+      expect(readRunOrigin({}, cwd), String(cwd)).toBe('unknown');
+    }
+  });
+  it('명시된 ROLE 값은 cwd 가 덮지 않는다 — task 는 task · Loop·chat 은 unknown', () => {
+    const cwd = '/home/u/repo/.ops-wt/T261222-abcdef';
+    expect(readRunOrigin({ PASSBATON_ROLE: 'task' }, cwd)).toBe('task');
+    for (const v of ['Loop', 'chat', '1']) expect(readRunOrigin({ PASSBATON_ROLE: v }, cwd), v).toBe('unknown');
+  });
+});
+
 describe('ops-next 헤드리스→loop opt-in (PASSBATON_HEADLESS_AS_LOOP=1)', () => {
   const H = { CLAUDE_CODE_ENTRYPOINT: 'sdk-cli' };
   it('opt-in + 헤드리스 + ROLE 미설정·빈 값 → loop', () => {
