@@ -973,7 +973,13 @@ function loadContext(dbPath: string, project: string, source?: string, projectPa
     // T261222-ceb3a1: loop 는 고른 기록이 다른 작업 사본·다른 자동 작업 것이면 꼬리표
     // T261222-83e2af: 작업 키(PASSBATON_TASK_KEY)가 있으면 같은 키 기록만 · 없으면 기존 그대로
     // T261222-7b332d: 작업 ID(PASSBATON_TASK)가 있으면 작업 키보다 앞선다 — State·Recent 는 같은 작업 ID 기록만(키 경로의 라벨·낡음 생략을 그대로 쓴다)
-    const stateTaskId = readTaskId();
+    // T261222-ea700c (L-74 재발 · pbaudit #68 10/10 V2): ops-hub 는 PASSBATON_TASK 를 안 넘기는 실행이 있다 — 그때 작업 사본 cwd
+    //   (.ops-wt/<작업 ID>)의 헤드리스·task 실행은 기존 경로(active_context·다른 작업 행)로 떨어져 다른 작업 결론이 「📍 State」·
+    //   Recent 에 꼬리표 없이 실렸다. 다른 작업 신호(키·범위·역할)가 없으면 cwd 의 작업 ID 로 같은 작업 기록만 싣는다(Directives 판별과
+    //   같은 readOpsTaskId). 신호 없는 비헤드리스(대화·loop 추정) 카드는 기존 라벨 경로 그대로(e69621 계약). 기록은 그대로 · 노출만.
+    const cwdTaskId = (isHeadless() || runOrigin === 'task') && !readTaskKey() && !readScope() && !readTaskRole()
+      ? readOpsTaskId({}, hookCwd || process.cwd()) : null;
+    const stateTaskId = readTaskId() ?? cwdTaskId;
     const stateKey = stateTaskId ?? readTaskKey();
     // T261222-a68c50: 작업 키가 없고 작업 역할(PASSBATON_TASK_ROLE)이 있으면 같은 역할 기록만 · 둘 다 없으면 기존 그대로
     // T261222-a9c15a: 작업 키가 없고 실행 범위(PASSBATON_SCOPE)가 있으면 같은 범위 기록만(역할보다 앞선다) · 없으면 기존 그대로

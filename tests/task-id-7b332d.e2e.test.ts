@@ -31,11 +31,18 @@ const MINE_EARLY = 'developer 조사: 카드 State 가 다른 작업 기록인 �
 const OTHER = 'manager 결론: 채점은 끝났고 새 작업은 만들지 않습니다';
 
 /** 본체 cwd · 출처 없음 · 이 작업(taskId 칸 00:30 · 작업 사본 체크아웃 01:00) + 다른 작업 사본 행(01:30 · active_context) */
-function card(taskId: string | undefined): string {
+function card(taskId: string | undefined, wt?: { name: string; signals: Record<string, string> }): string {
   const ws = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'pb-7b33-')));
   roots.push(ws);
   const proj = path.join(ws, 'apps', 'game');
   fs.mkdirSync(path.join(proj, '.git'), { recursive: true });
+  // T261222-ea700c: 작업 사본 cwd(.ops-wt/<작업 ID> · .git 파일)
+  const wtDir = wt ? path.join(proj, '.ops-wt', wt.name) : null;
+  if (wt && wtDir) {
+    fs.mkdirSync(path.join(proj, '.git', 'worktrees', wt.name), { recursive: true });
+    fs.mkdirSync(wtDir, { recursive: true });
+    fs.writeFileSync(path.join(wtDir, '.git'), `gitdir: ${path.join(proj, '.git', 'worktrees', wt.name)}\n`);
+  }
   fs.mkdirSync(path.join(ws, '.claude'), { recursive: true });
   const home = path.join(ws, 'home');
   fs.mkdirSync(home);
@@ -52,7 +59,8 @@ function card(taskId: string | undefined): string {
   for (const k of ['PASSBATON_ROLE', 'PASSBATON_HEADLESS', 'PASSBATON_HEADLESS_AS_LOOP', 'CLAUDE_CODE_ENTRYPOINT',
     'PASSBATON_TASK', 'PASSBATON_TASK_KEY', 'PASSBATON_SCOPE', 'PASSBATON_TASK_ROLE']) delete env[k];
   if (taskId !== undefined) env.PASSBATON_TASK = taskId;
-  const r = spawnSync('node', [SESSION_START], { input: JSON.stringify({ cwd: proj, session_id: 'S', source: 'startup' }), encoding: 'utf-8', env });
+  if (wt) Object.assign(env, wt.signals);
+  const r = spawnSync('node', [SESSION_START], { input: JSON.stringify({ cwd: wtDir ?? proj, session_id: 'S', source: 'startup' }), encoding: 'utf-8', env });
   expect(r.status, `session-start exit (stderr: ${r.stderr?.slice(0, 300)})`).toBe(0);
   return r.stdout;
 }
@@ -106,5 +114,24 @@ describe.skipIf(!built)('T261222-7b332d 작업 ID 로 State·Recent 한정', () 
     expect(stateLine(out)).toContain(OTHER);
     expect(stateLine(out)).not.toContain('same task ID');
     expect(out).not.toContain('표시 안 함');
+  });
+
+  // T261222-ea700c (pbaudit #68 V2 10/10): 실행기가 PASSBATON_TASK 를 안 넘겨도 헤드리스·task 실행의 작업 사본 cwd 면 그 작업 ID 로 한정
+  it('환경변수 없음 · 작업 사본 cwd + 헤드리스/task: State·Recent = 이 작업 기록만', () => {
+    for (const signals of [{ CLAUDE_CODE_ENTRYPOINT: 'sdk-cli' }, { PASSBATON_ROLE: 'task' }]) {
+      const out = card(undefined, { name: 'T261222-aaaaaa', signals });
+      const tag = JSON.stringify(signals);
+      expect(stateLine(out), tag).toContain(MINE);
+      expect(stateLine(out), tag).toContain('same task ID (T261222-aaaaaa)');
+      expect(out, tag).not.toContain(OTHER);
+      expect(out, tag).toContain('다른 자동 작업 1건(표시 안 함)');
+    }
+  });
+
+  it('환경변수 없음 · 다른 작업 사본 cwd + 헤드리스: State = none · 다른 작업 결론 없음', () => {
+    const out = card(undefined, { name: 'T261222-cccccc', signals: { CLAUDE_CODE_ENTRYPOINT: 'sdk-cli' } });
+    expect(stateLine(out)).toMatch(/: none\b/);
+    expect(out).not.toContain(OTHER);
+    expect(out).not.toContain(MINE);
   });
 });
