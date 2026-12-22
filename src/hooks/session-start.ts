@@ -161,23 +161,34 @@ function selectState(db: Database.Database, project: string, thisOrigin: RunOrig
   const via = viaWithBasis(active.state_source, active.state_basis);
   const cols = new Set((db.prepare('PRAGMA table_info(sessions)').all() as Array<{ name: string }>).map(c => c.name));
   const when = (t: string | null | undefined) => (t ? `recorded ${t.slice(0, 16)} (DB time)` : 'recorded ?');
+  // T261222-eeadc7 (#86 · 루트 manager 카드 State 가 다른 작업 결론 · 경고는 origin unknown 뿐): active_context 와 같은 글의
+  //   sessions 행 중 요청(user_intent)이 자동 작업 프롬프트(`역할: X`)인 가장 새 행의 요청 이름을 meta 에 덧붙인다 —
+  //   가장 새 행 하나만 보면 그 행이 요청 칸 없는 행(MCP session_end 등)일 때 빠진다. 역할 없는 요청·칸 없는 옛 DB 는 그대로. 표시만.
+  const stateText = active.current_state;
+  const withIntent = (meta: string): string => {
+    if (!cols.has('user_intent')) return meta;
+    const intents = db.prepare('SELECT user_intent FROM sessions WHERE project = ? AND last_work = ? AND user_intent IS NOT NULL ORDER BY timestamp DESC, id DESC LIMIT 50')
+      .all(project, stateText) as Array<{ user_intent: string | null }>;
+    const label = intents.map(r => intentLabel(r.user_intent)).find((l): l is string => l !== null);
+    return label ? `${meta} · linked session request: ${label}` : meta;
+  };
   if (thisOrigin === 'loop') {
     // 원인 B: 자동 세션끼리 서로의 State 를 자기 「마지막 상태」 로 읽지 않게 — 고르는 기록은 그대로, 시각·출처만 붙인다.
     const fromLoop = cols.has('run_origin') && (db.prepare('SELECT run_origin FROM sessions WHERE project = ? AND last_work = ?')
       .all(project, active.current_state) as Array<{ run_origin: string | null }>).some(r => r.run_origin === 'loop');
     // T261222-150ea1: loop 세션은 이번 작업을 모르므로 「다른 작업일 수 있음」 을 시각 바로 뒤에 밝힌다.
-    const meta = `${when(active.updated_at)} · loop run · may belong to a different task · ${fromLoop ? 'origin loop' : 'origin unknown'} · written by an earlier run, not this run's own last state`;
+    const meta = withIntent(`${when(active.updated_at)} · loop run · may belong to a different task · ${fromLoop ? 'origin loop' : 'origin unknown'} · written by an earlier run, not this run's own last state`);
     return { text: active.current_state, blockers: active.blockers, meta, via, src: 'active_context', at: active.updated_at };
   }
   if (!cols.has('run_origin')) {
     // 2.7.2 까지의 DB — 출처를 확인할 수 없다(loop 로 확인된 행이 없다)
-    return { text: active.current_state, blockers: active.blockers, meta: `${when(active.updated_at)} · origin unknown`, via, src: 'active_context', at: active.updated_at };
+    return { text: active.current_state, blockers: active.blockers, meta: withIntent(`${when(active.updated_at)} · origin unknown`), via, src: 'active_context', at: active.updated_at };
   }
   const linked = db.prepare('SELECT run_origin FROM sessions WHERE project = ? AND last_work = ?')
     .all(project, active.current_state) as Array<{ run_origin: string | null }>;
   if (!linked.some(r => r.run_origin === 'loop')) {
     const how = linked.length > 0 ? 'origin unknown' : 'origin unknown · not linked to a session record';
-    return { text: active.current_state, blockers: active.blockers, meta: `${when(active.updated_at)} · ${how}`, via, src: 'active_context', at: active.updated_at };
+    return { text: active.current_state, blockers: active.blockers, meta: withIntent(`${when(active.updated_at)} · ${how}`), via, src: 'active_context', at: active.updated_at };
   }
 
   // 확인된 loop 기록 → 버린다. loop 를 뺀 최신 적격 행 하나.
@@ -1262,7 +1273,9 @@ function loadContext(dbPath: string, project: string, source?: string, projectPa
       // T261222-d47e11: 다른 요청(자동 작업 프롬프트)으로 적힌 State — 같은 줄에 그 요청 이름(⚠)을 적는다
       const recIntent = picked.src !== 'none' && !picked.own ? otherIntent(stateIntent(db, readProject, picked)) : null;
       const intentTag = recIntent ? `⚠ written for another request — intent: ${recIntent}` : null;
-      const tail = [readProject !== project ? `routed project ${readProject}` : null, picked.via, picked.meta, otherTaskTag, olderTag, intentTag].filter(Boolean).join(' · ');
+      // T261222-eeadc7: ⚠ 요청 꼬리표가 같은 이름을 적으면 selectState 의 meta 요청 이름(linked session request)은 겹치므로 뺀다
+      const stateMeta = recIntent && picked.meta ? picked.meta.replace(` · linked session request: ${recIntent}`, '') : picked.meta;
+      const tail = [readProject !== project ? `routed project ${readProject}` : null, picked.via, stateMeta, otherTaskTag, olderTag, intentTag].filter(Boolean).join(' · ');
       // L-74: 24 시간 넘게 낡았으면 글로 적는다 — 시각만 찍어 두면 읽는 쪽이 지금과 비교해야 한다
       const age = staleAge(picked.at, Date.now());
       const stale = age ? `\n⚠ **Stale** — this record is ${age}; it may be from an earlier, different block of work. Check the repo before acting on it.` : '';
