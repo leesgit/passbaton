@@ -867,6 +867,39 @@ function opsTaskIdBySession(cwd: string, sessionId: string | null | undefined, e
   return null;
 }
 
+/**
+ * T261222-90a464 (#76 · 루트 cwd manager·pbaudit 에 다른 작업 State): 이번 세션의 **첫 요청**이 자동 작업 프롬프트(`# 역할: X`)면
+ *   그 역할과 작업 ID(`작업 ID: T…`). 출처: 같은 세션 ID 의 가장 이른 sessions 행 요청 → 없으면 트랜스크립트의 첫 사람 메시지.
+ *   역할 줄이 없으면 null(사람 대화 — 추정하지 않는다). 읽기 전용.
+ */
+type FirstAsk = { role: string; taskId: string | null };
+function askSignals(text: string | null | undefined): FirstAsk | null {
+  const role = rowRole(text);
+  if (!text || !role) return null;
+  const taskId = /작업\s*ID\s*:\s*(T\d{6}-[0-9a-f]{6})/i.exec(text)?.[1] ?? null;
+  return { role, taskId };
+}
+function firstAskOfSession(db: Database.Database, project: string, sessionId: string | null | undefined, transcriptPath: string | undefined): FirstAsk | null {
+  if (sessionId) {
+    try {
+      const r = db.prepare('SELECT user_intent FROM sessions WHERE project = ? AND session_id = ? AND user_intent IS NOT NULL ORDER BY timestamp ASC, id ASC LIMIT 1')
+        .get(project, sessionId) as { user_intent: string | null } | undefined;
+      const a = askSignals(r?.user_intent);
+      if (a) return a;
+    } catch { /* session_id·user_intent 칸 없는 옛 DB */ }
+  }
+  for (const e of readTailLines(transcriptPath)) {
+    if (e.type !== 'user' || e.isMeta || e.isCompactSummary || e.isVisibleInTranscriptOnly) continue;
+    const c = e.message?.content;
+    const blocks: unknown[] = Array.isArray(c) ? c : [];
+    const text = typeof c === 'string' ? c
+      : blocks.map(b => (b && typeof b === 'object' && 'type' in b && b.type === 'text' && 'text' in b && typeof b.text === 'string' ? b.text : '')).join('\n');
+    if (!text.trim()) continue;   // 도구 결과만 든 줄
+    return askSignals(text);
+  }
+  return null;
+}
+
 // 2.8 (PB170-100 N3): 카드 조각의 원천 식별 — 원천마다 경로@sha1(못 읽었으면 결과)
 const cardIds = (c: ResumeCard) => c.items.map(i => `${i.path}@${i.sha ?? i.outcome}`).join(',');
 
@@ -1018,7 +1051,23 @@ function loadContext(dbPath: string, project: string, source?: string, projectPa
     const stateScope = stateKey ? null : readScope();
     const stateRoleEnv = stateKey || stateScope ? null : readTaskRole();
     // T261222-7f46eb: loop 는 다른 loop 실행의 결론을 State 글로 싣지 않는다(반복 고리 차단)
-    const picked = stateTaskId ? selectStateForTaskId(db, readProject, stateTaskId)
+    // T261222-90a464 (#76 · 루트 cwd manager·pbaudit 에 다른 작업 State): 작업 신호(작업 ID·키·범위·역할 환경변수)가 없으면 이번 세션의
+    //   첫 요청(`# 역할: X` · `작업 ID: T…`)으로 같은 작업 ID 행 → 같은 역할의 최신 행을 먼저 쓴다. 둘 다 없으면 기존 경로 그대로 고르고
+    //   아래 anotherTaskNote 가 「다른 작업의 마지막 기록」 줄을 단다(autoSession). 기록은 그대로 · 노출만.
+    const firstAsk = !stateKey && !stateScope && !stateRoleEnv ? firstAskOfSession(db, readProject, sessionId, transcriptPath) : null;
+    let askPicked: PickedState | null = null;
+    if (firstAsk?.taskId) {
+      const p = selectStateForTaskId(db, readProject, firstAsk.taskId);
+      if (p.src !== 'none') askPicked = p;
+    }
+    if (!askPicked && firstAsk) {
+      const p = selectStateForTaskRole(db, readProject, firstAsk.role);
+      if (p.src !== 'none') askPicked = p;
+    }
+    // 라벨에 적는 역할 — 환경변수 역할 · 또는 첫 요청 역할로 고른 행
+    const stateRoleLabel = stateRoleEnv ?? (askPicked?.sameRole ? firstAsk?.role ?? null : null);
+    const picked = askPicked ? askPicked
+      : stateTaskId ? selectStateForTaskId(db, readProject, stateTaskId)
       : stateKey ? selectStateForTaskKey(db, readProject, stateKey)
       : stateScope ? selectStateForScope(db, readProject, stateScope)
       : stateRoleEnv ? selectStateForTaskRole(db, readProject, stateRoleEnv) : loopConclusionWithheld(db, readProject, stateOrigin, loopRunTagged(db, readProject, stateOrigin, here,
@@ -1095,9 +1144,9 @@ function loadContext(dbPath: string, project: string, source?: string, projectPa
         // T261222-a9c15a: 같은 실행 범위 기록 — 다른 범위(다른 자동 작업)의 결론은 실리지 않는다
         : picked.scoped ? `📍 **Earlier state of scope ${stateScope}** (same run scope — written by an earlier run of this scope; this task's prompt is the source of truth)`
         : stateScope ? `📍 **State of scope ${stateScope}**`
-        : otherTaskFrom && picked.sameRole ? `📍 **Record from another automated task (task ${otherTaskFrom} · same role ${stateRoleEnv})** (written in another task checkout — not this run's state; this task's prompt is the source of truth)`
+        : otherTaskFrom && picked.sameRole ? `📍 **Record from another automated task (task ${otherTaskFrom} · same role ${stateRoleLabel})** (written in another task checkout — not this run's state; this task's prompt is the source of truth)`
         // T261222-a68c50: 같은 역할 기록 — 이 작업의 것이라고 단정하지 않는다
-        : picked.sameRole ? `📍 **Earlier state of role ${stateRoleEnv}** (same role — may be another task of this role; this task's prompt is the source of truth)`
+        : picked.sameRole ? `📍 **Earlier state of role ${stateRoleLabel}** (same role — may be another task of this role; this task's prompt is the source of truth)`
         : stateRoleEnv ? `📍 **State of role ${stateRoleEnv}**`
         : picked.own ? '📍 **Earlier state of this run** (same session ID — written before this resume; this task\'s prompt is the source of truth)'
         : stateOrigin === 'task' ? '📍 **Last state of another task (not this one)** (independent automated task — this task\'s prompt is the source of truth)'
@@ -1147,12 +1196,14 @@ function loadContext(dbPath: string, project: string, source?: string, projectPa
       //   표지(헤드리스·출처·작업 신호 환경변수 = isAutomatedRun · 또는 SessionStart 입력의 session_id 가 ops.db 작업에 있음)가 있으면
       //   이 작업이 적은 기록(같은 세션 ID · 같은 작업 ID/키)이 아닌 State 에 「다른 작업의 마지막 기록」 줄을 단다.
       //   라벨이 이미 다른 작업이라고 적은 경로(task 출처 · 다른 작업 사본)는 겹치지 않게 뺀다. 표지가 없으면 기존 그대로. 기록은 그대로 · 노출만.
-      const autoSession = isAutomatedRun(process.env, hookCwd || process.cwd()) || sessionOpsTaskId !== null;
+      // T261222-90a464: 첫 요청이 자동 작업 프롬프트(역할 줄)인 세션도 자동 세션이다
+      const autoSession = isAutomatedRun(process.env, hookCwd || process.cwd()) || sessionOpsTaskId !== null || firstAsk !== null;
       const labelSaysOtherTask = stateOrigin === 'task' || Boolean(otherTaskFrom) || Boolean(unscopedOtherTask)
         || (loopLabel?.includes('another automated task') ?? false);
       // 같은 작업 사본(.ops-wt/<이 작업 ID>)에서 적힌 행 = 이 작업의 앞선 실행 — 「다른 작업」 이라고 쓰지 않는다
       const sameTaskCheckout = isTaskCheckout(here) && fromThisCheckout;
-      const anotherTaskNote = autoSession && picked.src !== 'none' && !picked.own && !picked.keyed && !labelSaysOtherTask && !sameTaskCheckout
+      // T261222-90a464: 첫 요청의 작업 ID·역할로 고른 State 는 라벨이 이미 출처(같은 작업 · 같은 역할)를 적는다 — 이 줄은 기존 경로로 떨어졌을 때만
+      const anotherTaskNote = autoSession && !askPicked && picked.src !== 'none' && !picked.own && !picked.keyed && !labelSaysOtherTask && !sameTaskCheckout
         ? '\n⚠ **Last record of another task — not this task** — this automated session did not write it; this task\'s prompt is the source of truth.'
         : '';
       const recheckNote = loopLabel || (picked.scoped && stateOrigin === 'loop') || unscopedOtherTask || anotherTaskNote
