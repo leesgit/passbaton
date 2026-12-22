@@ -565,15 +565,10 @@ function selectStateForTaskId(db: Database.Database, project: string, taskId: st
     if (!raw) return fallback;
     try { return JSON.parse(raw) as T; } catch { return fallback; }
   };
-  // selectStateForTaskKey 의 worked 와 같은 기준 — 없으면 같은 작업의 최신 행
-  const worked = (r: typeof rows[number]) => {
-    const ws = parse<Array<{ written?: string[]; committed?: string[] }>>(r.workspace_writes, []);
-    if (ws.some(w => (w.written?.length ?? 0) > 0 || (w.committed?.length ?? 0) > 0)) return true;
-    const cov = parse<{ source?: string } | null>(r.file_coverage, null);
-    return cov?.source === 'turn_scoped' && parse<string[]>(r.modified_files, []).length > 0;
-  };
   const mine = rows.filter(r => rowIsTask(r, taskId));
-  const row = mine.find(worked) ?? mine[0];
+  // T261222-be9249 (채점 #69 · State 04:49 고정 10/12): 같은 작업 ID 행은 모두 이 작업의 기록이다 — 「파일을 고친 행」 을 앞세우면
+  //   뒤에 적힌 보고·확인 턴(파일 변경 없음)이 있어도 State 가 앞선 수정 턴에 고정됐다. 같은 작업 안에서는 가장 최근 행.
+  const row = mine[0];
   if (!row) return none;
   const blockers = row.issues && row.issues.trim() !== '' && parse<unknown>(row.issues, undefined) === undefined ? row.issues : null;
   const when = row.timestamp ? `recorded ${row.timestamp.slice(0, 16)} (DB time)` : 'recorded ?';
@@ -979,7 +974,13 @@ function loadContext(dbPath: string, project: string, source?: string, projectPa
     //   같은 readOpsTaskId). 신호 없는 비헤드리스(대화·loop 추정) 카드는 기존 라벨 경로 그대로(e69621 계약). 기록은 그대로 · 노출만.
     const cwdTaskId = (isHeadless() || runOrigin === 'task') && !readTaskKey() && !readScope() && !readTaskRole()
       ? readOpsTaskId({}, hookCwd || process.cwd()) : null;
-    const stateTaskId = readTaskId() ?? cwdTaskId;
+    // T261222-be9249 (채점 #69 · 다른 작업 State 12/12): 본체 cwd 에서 환경변수 없이 도는 ops-hub 세션(ops.db 의 세션 ID 로만 판별 ·
+    //   T261222-2cd2e0)은 Directives 만 빠지고 State·Recent 는 다른 작업 기록을 그대로 실었다 — 같은 작업 ID 로 한정한다.
+    //   다른 작업 신호(키·범위·역할)가 있으면 그 경로가 정본. 못 찾으면 null(사람 세션 · 기존 동작). 아래 Directives 판별이 이 값을 다시 쓴다.
+    const envOpsTaskId = readOpsTaskId(process.env, hookCwd || process.cwd());
+    const sessionOpsTaskId = envOpsTaskId ? null : opsTaskIdBySession(hookCwd || process.cwd(), sessionId);
+    const sessionStateTaskId = sessionOpsTaskId && !readTaskKey() && !readScope() && !readTaskRole() ? sessionOpsTaskId : null;
+    const stateTaskId = readTaskId() ?? cwdTaskId ?? sessionStateTaskId;
     const stateKey = stateTaskId ?? readTaskKey();
     // T261222-a68c50: 작업 키가 없고 작업 역할(PASSBATON_TASK_ROLE)이 있으면 같은 역할 기록만 · 둘 다 없으면 기존 그대로
     // T261222-a9c15a: 작업 키가 없고 실행 범위(PASSBATON_SCOPE)가 있으면 같은 범위 기록만(역할보다 앞선다) · 없으면 기존 그대로
@@ -1445,8 +1446,8 @@ function renderFileEvidence(row: {
     // T261222-aa1c1e (pbaudit #66): ops-hub 작업 세션 판별을 한 경로로 — 작업 ID 환경변수(PASSBATON_TASK · 본체 cwd)와
     //   작업 사본 cwd(.ops-wt/<작업 ID>)를 readOpsTaskId 하나로 본다. 아래 Key Memories 생략도 같은 값을 쓴다.
     // T261222-2cd2e0 (pbaudit #68 · 루트 표본 7/7): 실행기는 본체 cwd 세션에 그 환경변수를 넘기지 않는다 — ops.db 의 세션 ID 로도 본다.
-    const envTaskId = readOpsTaskId(process.env, hookCwd || process.cwd());
-    const sessionTaskId = envTaskId ? null : opsTaskIdBySession(hookCwd || process.cwd(), sessionId);
+    const envTaskId = envOpsTaskId;
+    const sessionTaskId = sessionOpsTaskId;
     const opsTaskId = envTaskId ?? sessionTaskId;
     const directiveSkip = isHeadless() ? 'headless-run'
       : runOrigin === 'task' ? 'task-run'
