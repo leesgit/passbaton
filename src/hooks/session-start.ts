@@ -153,7 +153,8 @@ function selectState(db: Database.Database, project: string, thisOrigin: RunOrig
     // 원인 B: 자동 세션끼리 서로의 State 를 자기 「마지막 상태」 로 읽지 않게 — 고르는 기록은 그대로, 시각·출처만 붙인다.
     const fromLoop = cols.has('run_origin') && (db.prepare('SELECT run_origin FROM sessions WHERE project = ? AND last_work = ?')
       .all(project, active.current_state) as Array<{ run_origin: string | null }>).some(r => r.run_origin === 'loop');
-    const meta = `${when(active.updated_at)} · ${fromLoop ? 'origin loop' : 'origin unknown'} · written by an earlier run, not this run's own last state`;
+    // T261222-150ea1: loop 세션은 이번 작업을 모르므로 「다른 작업일 수 있음」 을 시각 바로 뒤에 밝힌다.
+    const meta = `${when(active.updated_at)} · loop run · may belong to a different task · ${fromLoop ? 'origin loop' : 'origin unknown'} · written by an earlier run, not this run's own last state`;
     return { text: active.current_state, blockers: active.blockers, meta, via, src: 'active_context', at: active.updated_at };
   }
   if (!cols.has('run_origin')) {
