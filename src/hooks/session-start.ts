@@ -891,8 +891,15 @@ function renderFileEvidence(row: {
     // T261222-062093: 헤드리스(자동) 실행에는 넣지 않는다 — 사람 대화에서 저장된 🔴 지시(외부 배포 등)가
     // 자동 작업에 「지금 지시」 로 주입됐다. 그런 실행의 정본은 작업 프롬프트다.
     // T261222-dc1b2a: PASSBATON_ROLE=task(독립 자동 작업)도 같다 — 실행기가 sdk-* 진입점·PASSBATON_HEADLESS 를 안 넘겨도 빠지게.
-    if (isHeadless() || readRunOrigin() === 'task') {
-      led.omit('directives', isHeadless() ? 'headless-run' : 'task-run');
+    // T261222-2812e2 (pbaudit #31 V4 12/12 FAIL): ROLE=loop · cwd 가 ops-hub 작업 사본(.ops-wt/<작업 ID>)이어도 같다 —
+    //   헤드리스·task 신호 없이 도는 자동 작업에 이미 끝난 사람 세션 🔴 지시가 실렸다. 사람 세션(신호 없음 · 본체·사람 워크트리)은 그대로.
+    const directiveSkip = isHeadless() ? 'headless-run'
+      : readRunOrigin() === 'task' ? 'task-run'
+      : readRunOrigin() === 'loop' ? 'loop-run'
+      : isTaskCheckout(here) ? 'task-checkout'
+      : null;
+    if (directiveSkip) {
+      led.omit('directives', directiveSkip);
     } else try {
       const nowMs = Date.now();
       const directives = (db.prepare(`
