@@ -242,13 +242,22 @@ describe.skipIf(!built)('PB156-100 verification ledger — 출처로 거르지 �
     const { ws, proj, dbPath } = workspace();
     seed(dbPath, RED, { state: RED[0].work, at: '2026-10-23 02:00:01' });
     const line = ledgerLine(start(ws, proj));
-    expect(line).toBe(`⚠️ **Heads up** (project-wide verification record — sessions of every origin, loop runs included): a recent session (${localTs(dbPath, RED[1].at)}) ended with the build was failing. Check before building on top.`);
+    expect(line).toBe('⚠️ **Heads up** (project-wide verification record — sessions of every origin, loop runs included): a recent session recorded 2026-10-23 04:00 (DB time) ended with a failing build. Check before building on top.');
   });
 
   it('loop 카드도 같은 줄', () => {
     const { ws, proj, dbPath } = workspace();
     seed(dbPath, RED, { state: RED[0].work, at: '2026-10-23 02:00:01' });
-    expect(ledgerLine(start(ws, proj, 'loop'))).toContain(`(${localTs(dbPath, RED[1].at)}) ended with the build was failing`);
+    expect(ledgerLine(start(ws, proj, 'loop'))).toContain('a recent session recorded 2026-10-23 04:00 (DB time) ended with a failing build');
+  });
+
+  it('카드 안 시각 기준이 하나 — Heads up 시각이 State 처럼 (DB time) 이고 현지 시각으로 바꾸지 않는다', () => {
+    const { ws, proj, dbPath } = workspace();
+    seed(dbPath, RED, { state: RED[0].work, at: '2026-10-23 02:00:01' });
+    const line = ledgerLine(start(ws, proj));
+    expect(line).toContain('recorded 2026-10-23 04:00 (DB time)');
+    const local = localTs(dbPath, RED[1].at).slice(0, 16);
+    if (local !== '2026-10-23 04:00') expect(line).not.toContain(local);
   });
 });
 

@@ -1459,10 +1459,10 @@ function renderFileEvidence(row: {
     try {
       if (isEnabled('verificationLedger', workspaceRoot) && tokenBudget > 15) {
         const recent = db.prepare(
-          `SELECT verification_result, issues, datetime(timestamp,'localtime') AS ts
+          `SELECT verification_result, issues, timestamp AS ts
            FROM sessions WHERE project = ?
            ORDER BY timestamp DESC LIMIT 3`
-        ).all(project) as Array<{ verification_result: string | null; issues: string | null; ts: string }>;
+        ).all(project) as Array<{ verification_result: string | null; issues: string | null; ts: string | null }>;
         const redRe = /fail|error|❌|red|broken/i;
         const bad = recent.find(r =>
           (r.verification_result && redRe.test(r.verification_result)) ||
@@ -1470,12 +1470,14 @@ function renderFileEvidence(row: {
         );
         if (bad) {
           const why = bad.verification_result && redRe.test(bad.verification_result)
-            ? 'the build was failing'
-            : 'issues were left open';
+            ? 'a failing build'
+            : 'issues left open';
           // 2.7.3 (reply-156 PB156-100): 출처로 거르지 않는다 — 세션 출처와 검증 결과의 유효성은 별개다.
           //   카드에 「프로젝트 공용 검증 기록」 임을 밝힌다(대상·시점·결과는 그대로).
-          const warn = `\n⚠️ **Heads up** (project-wide verification record — sessions of every origin, loop runs included): a recent session (${bad.ts}) ended with ${why}. Check before building on top.`;
-          lines.push(led.add('verification-ledger', warn, `sessions@${bad.ts}`));
+          // T261222-86bda5: 시각은 카드의 다른 줄(State·Recent·Directives)과 같은 DB 시각 — 전에는 현지 시각이라 한 카드에 두 기준이 섞였다
+          const at = bad.ts ? `${dbTimeKey(bad.ts).slice(0, 16)} (DB time)` : '? (DB time)';
+          const warn = `\n⚠️ **Heads up** (project-wide verification record — sessions of every origin, loop runs included): a recent session recorded ${at} ended with ${why}. Check before building on top.`;
+          lines.push(led.add('verification-ledger', warn, `sessions@${bad.ts ?? '?'}`));
           tokenBudget -= estimateTokens(warn);
         }
       }
