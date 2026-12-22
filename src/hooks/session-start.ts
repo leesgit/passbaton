@@ -1275,16 +1275,22 @@ function loadContext(dbPath: string, project: string, source?: string, projectPa
       const intentTag = recIntent ? `⚠ written for another request — intent: ${recIntent}` : null;
       // T261222-eeadc7: ⚠ 요청 꼬리표가 같은 이름을 적으면 selectState 의 meta 요청 이름(linked session request)은 겹치므로 뺀다
       const stateMeta = recIntent && picked.meta ? picked.meta.replace(` · linked session request: ${recIntent}`, '') : picked.meta;
-      const tail = [readProject !== project ? `routed project ${readProject}` : null, picked.via, stateMeta, otherTaskTag, olderTag, intentTag].filter(Boolean).join(' · ');
-      // L-74: 24 시간 넘게 낡았으면 글로 적는다 — 시각만 찍어 두면 읽는 쪽이 지금과 비교해야 한다
-      const age = staleAge(picked.at, Date.now());
-      const stale = age ? `\n⚠ **Stale** — this record is ${age}; it may be from an earlier, different block of work. Check the repo before acting on it.` : '';
       // T261222-f65633: 파일을 안 고친 뒤 세션은 State 를 덮지 않는다 — 24 시간 안쪽이라도 State 가 Recent 첫 줄보다 오래된 이유를 적는다
       // T261222-f85207 (pbaudit #74): 키·범위·역할 State 는 다른 그룹 행과 비교하지 않되, **같은 그룹**의 파일 변경 없는 뒤 행 수는 적는다
       //   (전엔 이 경로가 통째로 0 이라 읽기만 한 같은 범위 세션이 이어져도 오래된 State 가 경고 없이 「마지막 상태」 로 보였다)
       const newer = picked.src === 'none' ? { idle: 0, other: 0, newest: null }
         : picked.keyed || picked.sameRole || picked.scoped ? { idle: picked.newerIdle ?? 0, other: 0, newest: null }
         : newerSessionCounts(db, readProject, stateOrigin, picked.at);
+      // T261222-32862e (pbaudit #87 루트 manager 12/14): 아래 경고 줄은 State 줄 밖이라 첫 답이 State 를 최신으로 옮겼다 —
+      //   파일 변경 없는 뒤 세션 수를 State 줄 meta 에도 적는다(olderTag 앞 · 0 이면 없음). loop 카드는 기존 그대로. 기록은 그대로 · 노출만.
+      //   olderTag 가 있을 때만 — 같은 글의 뒤 행(같은 Stop 의 중복)만 있으면 「더 새 기록」 이 아니다(newestRecentAt 과 같은 규칙).
+      const idleTag = stateOrigin !== 'loop' && olderTag && newer.idle > 0
+        ? `${newer.idle} newer session${newer.idle > 1 ? 's' : ''} without file changes did not update this State`
+        : null;
+      const tail = [readProject !== project ? `routed project ${readProject}` : null, picked.via, stateMeta, otherTaskTag, idleTag, olderTag, intentTag].filter(Boolean).join(' · ');
+      // L-74: 24 시간 넘게 낡았으면 글로 적는다 — 시각만 찍어 두면 읽는 쪽이 지금과 비교해야 한다
+      const age = staleAge(picked.at, Date.now());
+      const stale = age ? `\n⚠ **Stale** — this record is ${age}; it may be from an earlier, different block of work. Check the repo before acting on it.` : '';
       const idleNote = newer.idle > 0 ? `\n⚠ newer sessions without file changes: ${newer.idle} — they ran after this record and did not overwrite it; see Recent Sessions for what ran since.` : '';
       // T261222-e67f07 (L-74 재발): 파일 변경 없는 행으로 설명되지 않는 더 새 기록이 있으면 State 는 다른 작업의 것일 수 있다
       //   같은 체크아웃 행에서 고른 State(L-76)는 그 체크아웃의 기록이 맞으니 뺀다
