@@ -12,6 +12,8 @@ import Database from 'better-sqlite3';
 import { isEnabled } from '../utils/config.js';
 import { detectWorkspaceRoot } from '../utils/workspace.js';
 import { revalidateDirective } from '../utils/directive.js';
+import { staleAge } from '../utils/db-age.js';
+import { readRunOrigin } from '../utils/run-origin.js';
 import { migrateSchema } from '../db/migrate.js';
 import { readTailLines } from '../utils/compact-id.js';
 import { snapshotHandover } from '../utils/handover.js';
@@ -197,24 +199,31 @@ async function main() {
 
     // 사용자 지시사항
     try {
+      const nowMs = Date.now();
+      const automated = readRunOrigin() !== 'unknown';
       const directives = (db.prepare(`
-        SELECT directive, priority, context FROM user_directives
+        SELECT directive, priority, context, created_at FROM user_directives
         WHERE project = ?
         ORDER BY CASE priority WHEN 'high' THEN 3 WHEN 'normal' THEN 2 WHEN 'low' THEN 1 ELSE 0 END DESC,
                  created_at DESC
         LIMIT 200
-      `).all(project) as Array<{ directive: string; priority: string; context: string | null }>)
+      `).all(project) as Array<{ directive: string; priority: string; context: string | null; created_at: string | null }>)
         // 저장 뒤에 규칙이 강화됐을 수 있다 — 이미 DB 에 있는 행도 지금 규칙(출처 + 문장)으로 다시 본다.
         // 앞쪽 행이 전부 무효여도 뒤의 유효 지시가 밀려나지 않게 넉넉히 읽고 거른 뒤 자른다.
         .map(d => ({ ...d, directive: revalidateDirective(d.directive, d.context) ?? '' }))
         .filter((d, i, all) => d.directive && all.findIndex(x => x.directive === d.directive) === i)
+        // T261222-0b371d: 끝난 사람 세션의 한 번짜리 🔴 요청(「31게임」 등)이 loop 의 압축 복구 카드에 「MUST FOLLOW」 로 실렸다 —
+        //   loop·task(자동 실행)에는 24 시간 넘게 낡은 지시를 싣지 않는다. 사람 세션은 싣되 날짜·경과를 붙이고 🔴 를 뗀다.
+        .map(d => ({ ...d, age: staleAge(d.created_at, nowMs) }))
+        .filter(d => !(d.age && automated))
         .slice(0, 10);
 
       if (directives.length > 0) {
         recoveryLines.push('## DIRECTIVES (MUST FOLLOW)');
         for (const d of directives) {
-          const prefix = d.priority === 'high' ? '🔴 CRITICAL' : '📎';
-          recoveryLines.push(`- ${prefix}: ${d.directive}`);
+          const prefix = d.priority === 'high' && !d.age ? '🔴 CRITICAL' : '📎';
+          recoveryLines.push(`- ${prefix}: ${d.directive} _(recorded ${d.created_at?.slice(0, 16) || '?'} (DB time)`
+            + (d.age ? ` · ⚠ ${d.age} — may be a finished one-off request; confirm it still applies before acting` : '') + ')_');
         }
         recoveryLines.push('');
       }
