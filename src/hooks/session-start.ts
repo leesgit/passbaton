@@ -954,6 +954,15 @@ function loadContext(dbPath: string, project: string, source?: string, projectPa
         if (isTaskCheckout(from) && from !== here) otherTaskFrom = from;
       }
       const otherTaskTag = otherTaskFrom ? `⚠ another automated task's record — written in ${checkoutLabel(otherTaskFrom)} (other task), not ${checkoutLabel(here)}; not this run's last state` : null;
+      // T261222-e69621 (#64 V2 2/14 · 첫 답이 State 복창): 신호(키·범위·역할) 없는 대화·모름 출처 카드도 State 가 다른 작업 사본
+      //   (.ops-wt/<다른 작업 ID>)에서 적혔으면 라벨이 「📍 **State**」 그대로였다(꼬리표는 괄호 안 meta 뿐). 라벨 자체에 작업 ID 를 적고
+      //   「복창 금지」 한 줄을 단다. meta 꼬리표는 tagged 가 이미 단다(겹치지 않게 otherTaskTag 는 범위·역할 경로만). 기록은 그대로 · 노출만.
+      let unscopedOtherTask: string | null = null;
+      if (unscoped && picked.src !== 'none' && !picked.own && !picked.keyed) {
+        let from: string | null | undefined;
+        try { from = stateCheckout(db, readProject, picked); } catch { from = undefined; /* file_coverage 칸 없는 옛 DB */ }
+        if (isTaskCheckout(from) && from !== here) unscopedOtherTask = from;
+      }
       const stateLabel = picked.keyed ? '📍 **Earlier state of this task** (same task key — written by an earlier run of this task; this task\'s prompt is the source of truth)'
         : stateKey ? '📍 **State of this task**'
         : otherTaskFrom && picked.scoped ? `📍 **Record from another automated task (task ${otherTaskFrom} · same scope ${stateScope})** (written in another task checkout — not this run's state; this task's prompt is the source of truth)`
@@ -969,6 +978,8 @@ function loadContext(dbPath: string, project: string, source?: string, projectPa
         : loopLabel ? loopLabel
         : isHeadless() ? '📍 **Record from another run** (headless/automated session — not this run\'s state; this run\'s task prompt is the source of truth)'
         : otherTaskRole ? `📍 **Previous task record (another automated task · role ${otherTaskRole})** (not this session's last state — check the request before acting on it)`
+        // T261222-e69621: 역할 줄 없는 기록이라도 다른 작업 사본에서 적혔으면 라벨에 그 작업 ID
+        : unscopedOtherTask ? `📍 **Record from another automated task (task ${unscopedOtherTask})** (written in another task checkout, not ${checkoutLabel(here)} — not this session's last state; this session's request is the source of truth)`
         : card?.anyRead ? '📍 **Last recorded state** (DB · may be stale — the resume card above wins)'
         : source === 'compact' ? '📍 **Last recorded state** (DB · from the last Stop, not from this compaction)'
         : '📍 **State**';
@@ -1001,7 +1012,8 @@ function loadContext(dbPath: string, project: string, source?: string, projectPa
       // T261222-991bbe (묶음 B 7/7): loop 카드 State 는 직전 자동 실행의 결론이다 — manager 반복 실행의 첫 답이 이 글을 그대로 옮기는 고착이 있었다.
       //   라벨 아래 한 줄로 「직전 자동 실행 결론 · 다시 확인 필요」 를 적는다(📍/🚧 로 시작하지 않는 줄 · 기록은 그대로 · 노출만).
       // T261222-a9c15a: 같은 범위 loop 기록도 직전 자동 실행의 결론이다(7f46eb 반복 고리) — 같은 줄을 단다
-      const recheckNote = loopLabel || (picked.scoped && stateOrigin === 'loop')
+      // T261222-e69621: 다른 작업 사본에서 적힌 State(신호 없는 카드)도 같은 줄 — 첫 답이 그 결론을 이 세션의 상태로 복창하지 않게
+      const recheckNote = loopLabel || (picked.scoped && stateOrigin === 'loop') || unscopedOtherTask
         ? '\n⚠ **Previous automated run\'s conclusion — re-check needed** — verify it against the repo and this run\'s request before relying on it; do not restate it as this run\'s answer.'
         : '';
       const stateBlock = `${stateLabel}: ${picked.text}${tail ? ` _(${tail})_` : ''}${recheckNote}${stale}${idleNote}${otherNote}${laterNote}` + (picked.blockers ? `\n🚧 **Blocker**: ${picked.blockers}` : '');
