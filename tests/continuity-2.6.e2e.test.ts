@@ -554,6 +554,36 @@ describe.skipIf(!built)('UserPromptSubmit — 기계 턴에서는 지시문을 �
     expect(lines[0]).toMatch(/^- 📎 반드시 pnpm 으로 /);
     expect(lines[1]).toMatch(/^- 📎 반드시 31게임 묶음을 배포할 것 .* · demoted from high \(stale\)$/);
   });
+
+  it('T261222-bcd391: 그 턴이 완료를 보고한 high 는 「완료 추정」 으로 강등 · 실패 보고·신호 없음·상시 규칙은 🔴 그대로', () => {
+    const { ws, proj, dbPath } = monorepo('game');
+    const db = new Database(dbPath);
+    for (const c of ['session_id', 'user_intent']) db.exec(`ALTER TABLE sessions ADD COLUMN ${c} TEXT`);
+    const iso = (msAgo: number) => new Date(Date.now() - msAgo).toISOString().slice(0, 19).replace('T', ' ');
+    const dir = db.prepare("INSERT INTO user_directives (project, directive, priority, context, created_at) VALUES ('game', ?, 'high', ?, ?)");
+    const ses = db.prepare("INSERT INTO sessions (project, timestamp, last_work, session_id, user_intent) VALUES ('game', ?, ?, ?, ?)");
+    // 끝난 지시 — 그 턴 결론이 완료 보고
+    dir.run('반드시 커플 31게임 묶음을 배포할 것', '반드시 커플 31게임 묶음을 배포할 것', iso(4 * 3_600_000));
+    ses.run(iso(4 * 3_600_000 - 60_000), '묶음 배포를 마쳤습니다 — 서버 확인까지', 'aaaa1111bbbb', '반드시 커플 31게임 묶음을 배포할 것');
+    // 안 끝난 지시 — 그 턴 결론이 실패 보고
+    dir.run('반드시 로그 화면을 새로 배포할 것', '반드시 로그 화면을 새로 배포할 것', iso(3 * 3_600_000));
+    ses.run(iso(3 * 3_600_000 - 60_000), '배포를 시도했지만 빌드가 실패했습니다', 'cccc2222dddd', '반드시 로그 화면을 새로 배포할 것');
+    // 신호 없음 — 그 턴 요청 글이 맞는 세션 행이 없다
+    dir.run('반드시 설정 화면 글꼴을 바꿀 것', '반드시 설정 화면 글꼴을 바꿀 것', iso(2 * 3_600_000));
+    // 상시 규칙 — 그 턴이 완료를 보고해도 강등하지 않는다
+    dir.run('절대 main 에 직접 푸시하지 마', '절대 main 에 직접 푸시하지 마', iso(3_600_000));
+    ses.run(iso(3_600_000 - 60_000), '요청한 정리를 완료했습니다', 'eeee3333ffff', '절대 main 에 직접 푸시하지 마');
+    db.close();
+    const lines = sessionStart(proj, ws).split('\n').filter(l => /^- (🔴|📎) /.test(l));
+    expect(lines.length).toBe(4);
+    const line = (k: string) => lines.find(l => l.includes(k)) ?? '';
+    expect(line('31게임')).toMatch(/^- 📎 반드시 커플 31게임 묶음을 배포할 것 _\(recorded .* · from session aaaa1111\)_ ⚠ \*\*likely done\*\* — .* · demoted from high \(likely done\)$/);
+    expect(line('로그 화면')).toMatch(/^- 🔴 반드시 로그 화면을 새로 배포할 것 _\(recorded .* · from session cccc2222\)_$/);
+    expect(line('설정 화면')).toMatch(/^- 🔴 반드시 설정 화면 글꼴을 바꿀 것 _\(recorded .* · source session unknown\)_$/);
+    expect(line('직접 푸시')).toMatch(/^- 🔴 절대 main 에 직접 푸시하지 마 _\(recorded .* · from session eeee3333\)_$/);
+    // 완료 추정은 남은 🔴 뒤로 간다
+    expect(lines[3]).toBe(line('31게임'));
+  });
 });
 
 describe.skipIf(!built)('MCP 읽기 전용 모드 (PASSBATON_READONLY)', () => {

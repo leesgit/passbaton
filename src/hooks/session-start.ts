@@ -268,24 +268,37 @@ function rowRole(intent: string | null | undefined): string | null {
  * 저장 시각(created_at = 마지막으로 다시 말한 때) 뒤 12 시간 안의 행 중 **그 턴 요청(user_intent)에 지시 글이 든** 첫 행만 인정한다.
  * 글이 안 맞으면 null — 시각만으로 「이 세션」 이라고 추정하지 않는다.
  */
-type DirectiveSource = { sessionId: string; origin: string | null; checkout: string | null | undefined };
+type DirectiveSource = { sessionId: string; origin: string | null; checkout: string | null | undefined; lastWork: string | null };
 function directiveSource(db: Database.Database, cols: Set<string>, project: string, directive: string, createdAt: string | null): DirectiveSource | null {
   if (!createdAt || !cols.has('session_id') || !cols.has('user_intent')) return null;
   try {
     const rows = db.prepare(`
-      SELECT session_id, user_intent${cols.has('run_origin') ? ', run_origin' : ''}${cols.has('file_coverage') ? ', file_coverage' : ''}${cols.has('workspace_writes') ? ', workspace_writes' : ''} FROM sessions
+      SELECT session_id, user_intent, last_work${cols.has('run_origin') ? ', run_origin' : ''}${cols.has('file_coverage') ? ', file_coverage' : ''}${cols.has('workspace_writes') ? ', workspace_writes' : ''} FROM sessions
       WHERE project = ? AND timestamp >= datetime(?) AND timestamp <= datetime(?, '+12 hours')
         AND session_id IS NOT NULL AND user_intent IS NOT NULL
       ORDER BY timestamp ASC, id ASC LIMIT 50
-    `).all(project, createdAt, createdAt) as Array<{ session_id: string; user_intent: string; run_origin?: string | null; file_coverage?: string | null; workspace_writes?: string | null }>;
+    `).all(project, createdAt, createdAt) as Array<{ session_id: string; user_intent: string; last_work: string | null; run_origin?: string | null; file_coverage?: string | null; workspace_writes?: string | null }>;
     // user_intent 는 250 자로 잘려 저장된다 — 지시 앞 60 자로 맞춘다
     const needle = directive.slice(0, 60);
     const row = rows.find(r => r.user_intent.includes(needle));
     if (!row) return null;
-    return { sessionId: row.session_id, origin: row.run_origin ?? null, checkout: rowCheckoutWithRoots(row.file_coverage, row.workspace_writes) };
+    return { sessionId: row.session_id, origin: row.run_origin ?? null, checkout: rowCheckoutWithRoots(row.file_coverage, row.workspace_writes), lastWork: row.last_work ?? null };
   } catch {
     return null;
   }
+}
+
+/**
+ * T261222-bcd391 (채점 #53 · 6/6 표본에 끝난 🔴 지시): 지시를 저장한 그 턴(directiveSource)의 결론이 완료를 보고하면 「완료 추정」.
+ * 신호 없음(출처 턴 못 찾음 · 결론 없음) · 실패·남은 일 표시 · 금지/상시 규칙 꼴(절대·항상·하지 마 …)은 false — 🔴 그대로.
+ * 「끝났다」 고 단정하지 않는다(표시는 추정 + 확인 요청).
+ */
+const STANDING_RULE_RE = /절대|항상|언제나|매번|하지\s*마|말\s*것|금지|\bnever\b|\balways\b|\bdon'?t\b|\bdo not\b/i;
+const DONE_RE = /완료|마쳤|끝냈|끝났|배포했|반영했|고쳤|\bdone\b|\bdeployed\b|\bcompleted\b|✅/i;
+const NOT_DONE_RE = /실패|못\s*했|안\s*됐|않았|보류|남았|아직|필요합니다|오류|에러|\bfail|\berror|❌|blocked|not yet/i;
+function directiveLooksDone(directive: string, src: DirectiveSource | null): boolean {
+  if (!src?.lastWork || STANDING_RULE_RE.test(directive)) return false;
+  return DONE_RE.test(src.lastWork) && !NOT_DONE_RE.test(src.lastWork);
 }
 
 /**
@@ -1133,7 +1146,13 @@ function renderFileEvidence(row: {
         // T261222-b4f4c6 (pbaudit #25): 24 시간 넘게 다시 말하지 않은 high 는 강등한다 — 🔴 를 떼고, 예산 부족 때 강제로 넣지 않고,
         //   새 지시들 뒤로 보낸다(안정 정렬 · 같은 무리 안 순서는 SQL 그대로). 끝난 한 번짜리 「…배포」 가 5/6 카드에 🔴 로 남았다.
         .map(d => ({ ...d, age: staleAge(d.created_at, nowMs) }))
-        .sort((a, b) => Number(!!a.age) - Number(!!b.age))
+        // T261222-bcd391: 24 시간 안이라도 그 턴이 완료를 보고한 high 는 「완료 추정」 으로 강등(🔴 떼기 · 예산 강제 포함 안 함 · 뒤로).
+        //   출처 조회는 강등 후보(낡지 않은 high)만 한다 — 그 밖 행은 아래 recorded() 가 지금처럼 조회.
+        .map(d => {
+          const src = d.priority === 'high' && !d.age ? directiveSource(db, sessionCols, project, d.directive, d.created_at) : undefined;
+          return { ...d, src, done: src !== undefined && directiveLooksDone(d.directive, src) };
+        })
+        .sort((a, b) => Number(!!a.age || a.done) - Number(!!b.age || b.done))
         .slice(0, 5);
 
       if (directives.length > 0) {
@@ -1142,25 +1161,26 @@ function renderFileEvidence(row: {
         //   날짜 꼬리 모양은 그대로 두고 뒤에 덧붙인다. 「끝났다」 고 단정하지 않는다(db-age 계약).
         // T261222-18c8b0: 날짜만으로는 다른 작업(다른 세션·워크트리)에서 저장된 🔴 지시를 구별할 수 없었다 — 시:분과 출처 세션을 붙인다.
         //   출처는 그 턴 요청 글이 맞는 행만(directiveSource) · 못 찾으면 「unknown」 이라고 적는다.
-        const recorded = (d: { directive: string; priority: string; created_at: string | null; age: string | null }) => {
+        const recorded = (d: { directive: string; priority: string; created_at: string | null; age: string | null; src: DirectiveSource | null | undefined; done: boolean }) => {
           const age = d.age;
-          const s = directiveSource(db, sessionCols, project, d.directive, d.created_at);
+          const s = d.src !== undefined ? d.src : directiveSource(db, sessionCols, project, d.directive, d.created_at);
           const from = !s ? 'source session unknown'
             : `from session ${s.sessionId.slice(0, 8)}`
               + (s.origin === 'task' || s.origin === 'loop' ? ` [origin ${s.origin}]` : '')
               + (s.checkout !== undefined && s.checkout !== here ? ` [other checkout: ${checkoutLabel(s.checkout)}]` : '');
           return ` _(recorded ${d.created_at?.slice(0, 16) || '?'} (DB time) · ${from})_`
             + (age ? ` ⚠ **${age}** — may be a finished one-off request; confirm it still applies before acting` : '')
-            + (age && d.priority === 'high' ? ' · demoted from high (stale)' : '');
+            + (age && d.priority === 'high' ? ' · demoted from high (stale)' : '')
+            + (d.done ? ' ⚠ **likely done** — the turn that recorded it reported completion; confirm it still applies before acting · demoted from high (likely done)' : '');
         };
         const directiveLines = ['## Directives'];
         for (const d of directives) {
-          const icon = d.priority === 'high' && !d.age ? '🔴' : '📎';
+          const icon = d.priority === 'high' && !d.age && !d.done ? '🔴' : '📎';
           directiveLines.push(`- ${icon} ${d.directive}${recorded(d)}`);
         }
         const cost = estimateTokens(directiveLines.join('\n'));
-        // 지시사항은 예산 초과해도 high priority는 포함
-        const highOnly = directives.filter(d => d.priority === 'high' && !d.age);
+        // 지시사항은 예산 초과해도 high priority는 포함(낡음·완료 추정은 빼고)
+        const highOnly = directives.filter(d => d.priority === 'high' && !d.age && !d.done);
         if (tokenBudget > cost) {
           lines.push(led.add('directives', directiveLines.join('\n'), `n:${directives.length}`), '');
           tokenBudget -= cost;
