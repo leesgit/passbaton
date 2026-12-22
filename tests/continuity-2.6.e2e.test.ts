@@ -505,6 +505,20 @@ describe.skipIf(!built)('UserPromptSubmit — 기계 턴에서는 지시문을 �
     expect(out).toContain('- 📎 반드시 pnpm 으로 _(recorded 2026-12-20 18:40 (DB time) · source session unknown)_');
   });
 
+  it('T261222-cb2407: 기록일이 NULL 인 high 지시는 날짜 「?」 와 「record date unknown」 표시 · 🔴 없음 · 날짜 있는 새 지시는 🔴 와 날짜', () => {
+    const { ws, proj, dbPath } = monorepo('game');
+    const db = new Database(dbPath);
+    const dir = db.prepare("INSERT INTO user_directives (project, directive, priority, context, created_at) VALUES ('game', ?, ?, ?, ?)");
+    const iso = (msAgo: number) => new Date(Date.now() - msAgo).toISOString().slice(0, 19).replace('T', ' ');
+    dir.run('반드시 31게임 묶음을 배포할 것', 'high', '반드시 31게임 묶음을 배포할 것', null);
+    dir.run('절대 main 에 직접 푸시하지 마', 'high', '절대 main 에 직접 푸시하지 마', iso(3_600_000));
+    db.close();
+    const lines = sessionStart(proj, ws).split('\n').filter(l => /^- (🔴|📎) /.test(l));
+    expect(lines.length).toBe(2);
+    expect(lines[0]).toMatch(/^- 🔴 절대 main 에 직접 푸시하지 마 _\(recorded \d{4}-\d{2}-\d{2} \d{2}:\d{2} \(DB time\) · source session unknown\)_$/);
+    expect(lines[1]).toBe('- 📎 반드시 31게임 묶음을 배포할 것 _(recorded ? (DB time) · source session unknown)_ ⚠ **record date unknown** — may be a finished one-off request; confirm it still applies before acting · demoted from high (stale)');
+  });
+
   it('T261222-18c8b0: 그 턴 요청 글이 맞는 세션 행이 있으면 출처 세션·출처·다른 체크아웃을 붙인다 · 시각만 맞는 행은 출처로 안 본다', () => {
     const { ws, proj, dbPath } = monorepo('game');
     const db = new Database(dbPath);
