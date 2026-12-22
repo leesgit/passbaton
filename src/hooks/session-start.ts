@@ -738,6 +738,8 @@ function loadContext(dbPath: string, project: string, source?: string, projectPa
     // T261222-7f46eb: loop 는 다른 loop 실행의 결론을 State 글로 싣지 않는다(반복 고리 차단)
     const picked = stateKey ? selectStateForTaskKey(db, readProject, stateKey) : loopConclusionWithheld(db, readProject, stateOrigin, loopRunTagged(db, readProject, stateOrigin, here,
       selectStateForCheckout(db, readProject, stateOrigin, here, sessionId ?? null)));
+    // T261222-22ad07: 실제로 카드에 실린 State 글 — Recent 에서 같은 글을 다시 적지 않게(아래 Recent 참고)
+    let shownStateText: string | null = null;
     if (picked) {
       // 카드가 있으면 State 는 「마지막으로 기록된 것」일 뿐이다 — 정본은 카드 쪽이다.
       // 컴팩션 직후라도 이 값은 마지막 Stop 이 적은 것이지 컴팩션이 만든 것이 아니다(2.6.1).
@@ -779,6 +781,7 @@ function loadContext(dbPath: string, project: string, source?: string, projectPa
         lines.push(led.add('state', stateBlock, picked.src));
         lines.push('');
         tokenBudget -= cost;
+        if (picked.src !== 'none') shownStateText = picked.text.trim();
       } else {
         led.omit('state', 'budget', picked.src);
       }
@@ -973,10 +976,22 @@ function renderFileEvidence(row: {
         : thisOrigin !== 'loop' && isHeadless() ? 'records of other runs (headless/automated session — not this run)' : null,
         readProject !== project ? `routed project ${readProject}` : null, recentAge ? `⚠ newest record is ${recentAge}` : null].filter(Boolean);
       const sessionLines: string[] = ['## Recent Sessions', ...(recentNotes.length ? [`  _(${recentNotes.join(' · ')})_`] : [])];
+      // T261222-22ad07 (pbaudit 12-22 · Recent 같은 뜻 줄 5/6): 위 State 와 글이 똑같은 행·앞 행과 글이 똑같은 행은
+      //   앞 48 자만 남기고 「같은 글」 이라고 적어 접는다 — 날짜·꼬리표·출처·상세는 그대로(행은 그대로 · 노출만). 정확히 같은 글(앞뒤 공백 제외)만 접는다.
+      //   자동 실행(헤드리스 · ops-hub 작업 사본 cwd)에서만 — 대화 카드의 Recent 줄 모양(2.7.3 계약)은 그대로.
+      const foldSame = isHeadless() || isTaskCheckout(here);
+      const seenWork = new Set<string>();
       for (const [i, session] of recentSessions.entries()) {
         // P1-3 (2026-08-10): 60자는 문장 중간을 잘라 요약이 무의미했다(실측 최근30일 326/376 절단, AVG 121.9자).
         // 140자로 확대 — 예산 초과 시 이 블록은 통째로 skip되는 구조라 오버플로 위험 없음.
-        const work = session.last_work.length > 140 ? session.last_work.slice(0, 140) + '...' : session.last_work;
+        const workKey = session.last_work.trim();
+        const sameAs = !foldSame ? null
+          : shownStateText !== null && workKey === shownStateText ? 'same text as State above'
+          : seenWork.has(workKey) ? 'same text as an earlier line' : null;
+        // 접을 때도 앞 48 자는 남긴다 — 어느 기록인지 알아볼 수 있게
+        const work = sameAs ? `${workKey.length > 48 ? workKey.slice(0, 48) + '…' : workKey} (${sameAs})`
+          : session.last_work.length > 140 ? session.last_work.slice(0, 140) + '...' : session.last_work;
+        seenWork.add(workKey);
         // L-76 후속: 본체 cwd 는 순서를 바꾸지 않고 워크트리에서 적힌 행에만 꼬리표(모름 출처는 그대로)
         // T261222-82718c: 체크아웃 칸이 없는 행은 파일 루트(.ops-wt/<작업 ID>)로 보충
         const rowCo = hasEvidence ? rowCheckoutWithRoots(session.file_coverage, session.workspace_writes) : undefined;

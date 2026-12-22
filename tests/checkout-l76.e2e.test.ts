@@ -203,7 +203,10 @@ describe.skipIf(!built)('T261222-03b10b 다른 작업 사본 행 표시', () => 
     expect(r[0]).toContain(MY_WORK);
     expect(r[0]).not.toContain('[other checkout');
     expect(r[0]).not.toContain('other task');
+    // T261222-22ad07: 작업 사본 cwd 에서 State 와 같은 글인 Recent 행은 그렇다고 표시(앞부분은 남김)
+    expect(r[0]).toContain('(same text as State above)');
     expect(r[1]).toContain(OTHER_WORK);
+    expect(r[1]).not.toContain('same text as');
     expect(r[1]).toContain(`[other checkout: worktree ${OTHER} · other task]`);
   });
 
