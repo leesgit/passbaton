@@ -233,6 +233,27 @@ const checkoutLabel = (c: string | null | undefined) => (c === undefined ? 'chec
 const isTaskCheckout = (c: string | null | undefined): c is string => typeof c === 'string' && /^T\d{6}-[0-9a-f]{6}$/i.test(c);
 
 /**
+ * T261222-ddcefe (pbaudit 12-22 · Recent 3 줄이 같은 결론의 변형 6/6): 두 요약이 같은 뜻의 되풀이인가.
+ * 소문자 · 공백·구두점·기호 제거 후 글자 2-gram Dice 계수 ≥ 0.6 이거나 한쪽이 다른 쪽을 품으면 true.
+ * 표시용 판정만 — 행은 그대로 두고 Recent 노출에서 연속된 것만 접는다.
+ */
+const normWork = (s: string): string => s.slice(0, 140).toLowerCase().replace(/[\s\p{P}\p{S}]/gu, '');
+function similarWork(a: string, b: string): boolean {
+  const x = normWork(a), y = normWork(b);
+  if (!x || !y) return x === y;
+  if (x.includes(y) || y.includes(x)) return true;
+  if (x.length < 2 || y.length < 2) return false;
+  const grams = new Map<string, number>();
+  for (let i = 0; i < x.length - 1; i++) grams.set(x.slice(i, i + 2), (grams.get(x.slice(i, i + 2)) ?? 0) + 1);
+  let common = 0;
+  for (let i = 0; i < y.length - 1; i++) {
+    const g = y.slice(i, i + 2), n = grams.get(g) ?? 0;
+    if (n > 0) { common++; grams.set(g, n - 1); }
+  }
+  return (2 * common) / (x.length - 1 + y.length - 1) >= 0.6;
+}
+
+/**
  * T261222-e30ed3: 행의 역할 — 자동 작업 프롬프트는 첫 줄이 `# 역할: <role>` 이다(user_intent 앞부분).
  * 맨 앞에서만 읽고 이름 꼴(영문·숫자·_-)만 받는다. 없으면 null(역할을 추정하지 않는다).
  */
@@ -964,6 +985,9 @@ function renderFileEvidence(row: {
     const byCheckout = here !== null && hasEvidence;
     // T261222-83e2af: 작업 키가 있으면 같은 키 행을 앞으로(시간 순 유지) · 다른 키·키 없는 행엔 [other task] 꼬리표 — State 와 같은 규칙
     const keyScoped = stateKey !== null && hasEvidence;
+    // T261222-22ad07: Recent 같은 글 접기는 자동 실행(헤드리스 · ops-hub 작업 사본 cwd)에서만 — 대화 카드의 Recent 줄 모양(2.7.3 계약)은 그대로.
+    // T261222-ddcefe: 같은 조건에서 같은 뜻 연속 행을 접은 **뒤** 3 묶음을 고른다 — 그래서 넉넉히 읽는다.
+    const foldSame = isHeadless() || isTaskCheckout(here);
     const recentRows = db.prepare(`
       SELECT id, last_work, next_tasks, issues, timestamp${extraCols}${hasOrigin ? ', run_origin' : ''}${hasSummarySource ? ', summary_source' : ''}${hasSummaryBasis ? ', summary_basis' : ''} FROM sessions
       WHERE project = ?
@@ -973,7 +997,7 @@ function renderFileEvidence(row: {
         AND last_work != 'Session started'
         AND last_work != ''
         AND length(last_work) > 15
-      ORDER BY timestamp DESC LIMIT ${byCheckout || keyScoped ? 50 : 3}
+      ORDER BY timestamp DESC LIMIT ${byCheckout || keyScoped || foldSame ? 50 : 3}
     `).all(readProject) as Array<{
       id: number; last_work: string; next_tasks: string; issues: string; timestamp: string;
       user_intent?: string | null; modified_files?: string | null;
@@ -985,9 +1009,20 @@ function renderFileEvidence(row: {
         ...recentRows.filter(r => rowCheckoutWithRoots(r.file_coverage, r.workspace_writes) !== here)]
       : recentRows;
     const sameKey = (r: { file_coverage?: string | null }) => rowTaskKey(r.file_coverage) === stateKey;
-    const recentSessions = (keyScoped
+    const recentOrdered = keyScoped
       ? [...checkoutOrdered.filter(sameKey), ...checkoutOrdered.filter(r => !sameKey(r))]
-      : checkoutOrdered).slice(0, 3);
+      : checkoutOrdered;
+    // T261222-ddcefe: 바로 앞 행과 같은 뜻(similarWork)인 행은 그 연속의 첫 행에 묶는다 — 첫 행만 줄로 내고 끝에 「… (×N)」.
+    //   행은 그대로(노출만) · 연속된 것만(사이에 다른 결론이 끼면 따로 센다).
+    const recentGroups: Array<{ head: (typeof recentOrdered)[number]; n: number }> = [];
+    for (const r of recentOrdered) {
+      const last = recentGroups[recentGroups.length - 1];
+      if (foldSame && last && similarWork(r.last_work, last.head.last_work)) last.n++;
+      else if (recentGroups.length < 3) recentGroups.push({ head: r, n: 1 });
+      else break;
+    }
+    const recentSessions = recentGroups.map(g => g.head);
+    const runLen = recentGroups.map(g => g.n);
 
     // 2.7.3 (PB154-C): loop 최소 카드면 Recent Sessions 를 싣지 않는다(행은 그대로 · 노출만)
     if (recentSessions.length > 0 && tokenBudget > 100 && !card?.minimal) {
@@ -1003,8 +1038,7 @@ function renderFileEvidence(row: {
       const sessionLines: string[] = ['## Recent Sessions', ...(recentNotes.length ? [`  _(${recentNotes.join(' · ')})_`] : [])];
       // T261222-22ad07 (pbaudit 12-22 · Recent 같은 뜻 줄 5/6): 위 State 와 글이 똑같은 행·앞 행과 글이 똑같은 행은
       //   앞 48 자만 남기고 「같은 글」 이라고 적어 접는다 — 날짜·꼬리표·출처·상세는 그대로(행은 그대로 · 노출만). 정확히 같은 글(앞뒤 공백 제외)만 접는다.
-      //   자동 실행(헤드리스 · ops-hub 작업 사본 cwd)에서만 — 대화 카드의 Recent 줄 모양(2.7.3 계약)은 그대로.
-      const foldSame = isHeadless() || isTaskCheckout(here);
+      //   자동 실행(헤드리스 · ops-hub 작업 사본 cwd)에서만(foldSame — 위 쿼리 앞에서 정함).
       const seenWork = new Set<string>();
       for (const [i, session] of recentSessions.entries()) {
         // P1-3 (2026-08-10): 60자는 문장 중간을 잘라 요약이 무의미했다(실측 최근30일 326/376 절단, AVG 121.9자).
@@ -1014,8 +1048,9 @@ function renderFileEvidence(row: {
           : shownStateText !== null && workKey === shownStateText ? 'same text as State above'
           : seenWork.has(workKey) ? 'same text as an earlier line' : null;
         // 접을 때도 앞 48 자는 남긴다 — 어느 기록인지 알아볼 수 있게
-        const work = sameAs ? `${workKey.length > 48 ? workKey.slice(0, 48) + '…' : workKey} (${sameAs})`
-          : session.last_work.length > 140 ? session.last_work.slice(0, 140) + '...' : session.last_work;
+        const work = (sameAs ? `${workKey.length > 48 ? workKey.slice(0, 48) + '…' : workKey} (${sameAs})`
+          : session.last_work.length > 140 ? session.last_work.slice(0, 140) + '...' : session.last_work)
+          + (runLen[i] > 1 ? ` … (×${runLen[i]})` : '');
         seenWork.add(workKey);
         // L-76 후속: 본체 cwd 는 순서를 바꾸지 않고 워크트리에서 적힌 행에만 꼬리표(모름 출처는 그대로)
         // T261222-82718c: 체크아웃 칸이 없는 행은 파일 루트(.ops-wt/<작업 ID>)로 보충

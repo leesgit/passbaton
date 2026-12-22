@@ -222,6 +222,35 @@ describe.skipIf(!built)('T261222-03b10b 다른 작업 사본 행 표시', () => 
     expect(r[0]).toContain(`[other checkout: worktree ${OTHER} · other task]`);
   });
 
+  // T261222-ddcefe (pbaudit 12-22 · Recent 3 줄이 「백로그에 이미 있음」 변형 6/6): 같은 뜻 연속 행은 첫 줄에 「… (×N)」 으로 접고 그 뒤 다른 결론을 낸다
+  it('작업 사본 cwd: 같은 뜻 연속 행은 「… (×N)」 한 줄 · 접은 뒤 3 묶음까지 · 사이에 다른 결론이 끼면 따로', () => {
+    const { ws, wt, home, dbPath } = workspace(ME);
+    const DUP = [
+      '이미 백로그에 있는 작업이라 새로 추가하지 않았습니다',
+      '백로그에 이미 있는 작업이라 새로 추가하지 않았습니다.',
+      '백로그에 이미 있는 작업이어서 추가하지 않았습니다',
+    ];
+    const OLDER = '다른 작업 사본 — 지도 타일 서버 주소를 바꿨습니다';
+    const OLDEST = '백로그에 이미 있는 작업이라 새로 추가하지 않았습니다!';
+    seed(dbPath, [
+      { work: OLDEST, at: '2026-12-22 00:10:00', checkout: OTHER },
+      { work: OLDER, at: '2026-12-22 00:20:00', checkout: OTHER },
+      { work: DUP[0], at: '2026-12-22 01:00:00', checkout: OTHER },
+      { work: DUP[1], at: '2026-12-22 02:00:00', checkout: OTHER },
+      { work: DUP[2], at: '2026-12-22 03:00:00', checkout: OTHER },
+      { work: MY_WORK, at: '2026-12-22 00:00:00', checkout: ME },
+    ], MY_WORK);
+    const r = recentLines(start(ws, home, wt));
+    expect(r).toHaveLength(3);
+    expect(r[0]).toContain(MY_WORK);
+    expect(r[0]).not.toContain('(×');
+    expect(r[1]).toContain(DUP[2]);
+    expect(r[1]).toContain('… (×3)');
+    expect(r[2]).toContain(OLDER);
+    expect(r[2]).not.toContain('(×');
+    expect(r.join('\n')).not.toContain(DUP[0]);
+  });
+
   it('작업 ID 꼴이 아닌 워크트리 이름은 other task 라고 하지 않는다', () => {
     const { ws, wt, home, dbPath } = workspace(ME);
     seed(dbPath, [{ work: OTHER_WORK, at: '2026-12-22 02:00:00', checkout: 'feature-x' }], OTHER_WORK);
