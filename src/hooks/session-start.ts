@@ -1275,6 +1275,22 @@ function loadContext(dbPath: string, project: string, source?: string, projectPa
       const intentTag = recIntent ? `⚠ written for another request — intent: ${recIntent}` : null;
       // T261222-eeadc7: ⚠ 요청 꼬리표가 같은 이름을 적으면 selectState 의 meta 요청 이름(linked session request)은 겹치므로 뺀다
       const stateMeta = recIntent && picked.meta ? picked.meta.replace(` · linked session request: ${recIntent}`, '') : picked.meta;
+      // T261222-095f26 (L-77 후보 · 표본 3df419ce): Recent 줄은 intent·파일 루트를 보이는데 State 줄 meta 엔 「origin unknown」 뿐이라
+      //   다른 작업 사본(.ops-wt/<다른 작업 ID>)의 완료 문장이 이 세션의 상태로 읽혔다 — 고른 기록의 요청 첫 줄과, 그 기록이 이 cwd 와
+      //   다른 작업트리에서 적혔으면 그 경로를 meta 에 적는다. 이미 같은 내용(요청 이름·작업트리 이름)이 있으면 겹치지 않게 뺀다.
+      //   같은 세션(own)·같은 작업(keyed) 기록은 이 작업의 것이라 그대로. 기록은 그대로 · 노출만.
+      let recordIntentTag: string | null = null;
+      let recordWtTag: string | null = null;
+      if (picked.src !== 'none' && !picked.own && !picked.keyed) {
+        const shown = [stateMeta, otherTaskTag, intentTag].filter(Boolean).join(' · ');
+        if (!intentTag && !shown.includes('linked session request:')) {
+          const firstLine = stateIntent(db, readProject, picked)?.split(/\r?\n/).map(l => l.trim()).find(l => l !== '') ?? null;
+          if (firstLine) recordIntentTag = `record intent: ${firstLine.length > 80 ? `${firstLine.slice(0, 80)}…` : firstLine}`;
+        }
+        let wt: string | undefined;
+        try { wt = recordedWorktree(db, readProject, picked); } catch { wt = undefined; /* file_coverage 칸 없는 옛 DB */ }
+        if (wt && wt !== here && !shown.includes(wt)) recordWtTag = `⚠ recorded in .ops-wt\\${wt}, not ${checkoutLabel(here)}`;
+      }
       // T261222-f65633: 파일을 안 고친 뒤 세션은 State 를 덮지 않는다 — 24 시간 안쪽이라도 State 가 Recent 첫 줄보다 오래된 이유를 적는다
       // T261222-f85207 (pbaudit #74): 키·범위·역할 State 는 다른 그룹 행과 비교하지 않되, **같은 그룹**의 파일 변경 없는 뒤 행 수는 적는다
       //   (전엔 이 경로가 통째로 0 이라 읽기만 한 같은 범위 세션이 이어져도 오래된 State 가 경고 없이 「마지막 상태」 로 보였다)
@@ -1287,7 +1303,7 @@ function loadContext(dbPath: string, project: string, source?: string, projectPa
       const idleTag = stateOrigin !== 'loop' && olderTag && newer.idle > 0
         ? `${newer.idle} newer session${newer.idle > 1 ? 's' : ''} without file changes did not update this State`
         : null;
-      const tail = [readProject !== project ? `routed project ${readProject}` : null, picked.via, stateMeta, otherTaskTag, idleTag, olderTag, intentTag].filter(Boolean).join(' · ');
+      const tail = [readProject !== project ? `routed project ${readProject}` : null, picked.via, stateMeta, recordWtTag, otherTaskTag, idleTag, olderTag, intentTag, recordIntentTag].filter(Boolean).join(' · ');
       // L-74: 24 시간 넘게 낡았으면 글로 적는다 — 시각만 찍어 두면 읽는 쪽이 지금과 비교해야 한다
       const age = staleAge(picked.at, Date.now());
       const stale = age ? `\n⚠ **Stale** — this record is ${age}; it may be from an earlier, different block of work. Check the repo before acting on it.` : '';
