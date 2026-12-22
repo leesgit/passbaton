@@ -500,8 +500,25 @@ describe.skipIf(!built)('UserPromptSubmit — 기계 턴에서는 지시문을 �
     db.close();
     const out = sessionStart(proj, ws);
     expect(out).toContain('## Directives');
-    expect(out).toContain('- 🔴 게임 코어에는 float 을 쓰지 말 것 _(recorded 2026-11-03 (DB time))_');
-    expect(out).toContain('- 📎 반드시 pnpm 으로 _(recorded 2026-12-20 (DB time))_');
+    expect(out).toContain('- 🔴 게임 코어에는 float 을 쓰지 말 것 _(recorded 2026-11-03 09:15 (DB time) · source session unknown)_');
+    expect(out).toContain('- 📎 반드시 pnpm 으로 _(recorded 2026-12-20 18:40 (DB time) · source session unknown)_');
+  });
+
+  it('T261222-18c8b0: 그 턴 요청 글이 맞는 세션 행이 있으면 출처 세션·출처·다른 체크아웃을 붙인다 · 시각만 맞는 행은 출처로 안 본다', () => {
+    const { ws, proj, dbPath } = monorepo('game');
+    const db = new Database(dbPath);
+    // 새 판 sessions 칸(migrate.ts 가 ALTER 로 더하는 것 중 출처 판정에 쓰는 것)
+    for (const c of ['session_id', 'user_intent', 'run_origin', 'file_coverage']) db.exec(`ALTER TABLE sessions ADD COLUMN ${c} TEXT`);
+    const dir = db.prepare("INSERT INTO user_directives (project, directive, priority, context, created_at) VALUES ('game', ?, ?, ?, ?)");
+    dir.run('반드시 31게임 묶음을 배포할 것', 'high', '반드시 31게임 묶음을 배포할 것', '2026-12-21 10:00:00');
+    dir.run('절대 main 에 직접 푸시하지 마', 'high', '절대 main 에 직접 푸시하지 마', '2026-12-21 11:00:00');
+    const ses = db.prepare("INSERT INTO sessions (project, timestamp, last_work, session_id, user_intent, run_origin, file_coverage) VALUES ('game', ?, ?, ?, ?, ?, ?)");
+    ses.run('2026-12-21 10:05:00', '묶음 배포를 마쳤습니다 — 서버 확인까지', 'abcdef123456', '반드시 31게임 묶음을 배포할 것', 'task', JSON.stringify({ checkout: 'T261221-aaaaaa' }));
+    ses.run('2026-12-21 11:02:00', '다른 요청을 처리했습니다 — 지시와 무관', 'zzzz99998888', '로그 화면 글자 크기 키워줘', null, null);
+    db.close();
+    const lines = sessionStart(proj, ws).split('\n').filter(l => /^- 🔴 /.test(l));
+    expect(lines.find(l => l.includes('31게임'))).toContain('_(recorded 2026-12-21 10:00 (DB time) · from session abcdef12 [origin task] [other checkout: worktree T261221-aaaaaa])_');
+    expect(lines.find(l => l.includes('직접 푸시'))).toContain('_(recorded 2026-12-21 11:00 (DB time) · source session unknown)_');
   });
 
   it('T261222-2ad9ca: 24 시간 넘게 낡은 지시에는 낡음 표시 · 새 지시에는 없음 · 개수·순서 그대로', () => {
@@ -516,8 +533,8 @@ describe.skipIf(!built)('UserPromptSubmit — 기계 턴에서는 지시문을 �
     const out = sessionStart(proj, ws);
     const lines = out.split('\n').filter(l => /^- (🔴|📎) /.test(l));
     expect(lines.length).toBe(3);
-    expect(lines[0]).toMatch(/^- 🔴 절대 main 에 직접 푸시하지 마 _\(recorded \d{4}-\d{2}-\d{2} \(DB time\)\)_$/);
-    expect(lines[1]).toMatch(/^- 🔴 반드시 31게임 묶음을 배포할 것 _\(recorded \d{4}-\d{2}-\d{2} \(DB time\)\)_ ⚠ \*\*10\.0 days old\*\* — may be a finished one-off request/);
+    expect(lines[0]).toMatch(/^- 🔴 절대 main 에 직접 푸시하지 마 _\(recorded \d{4}-\d{2}-\d{2} \d{2}:\d{2} \(DB time\) · source session unknown\)_$/);
+    expect(lines[1]).toMatch(/^- 🔴 반드시 31게임 묶음을 배포할 것 _\(recorded \d{4}-\d{2}-\d{2} \d{2}:\d{2} \(DB time\) · source session unknown\)_ ⚠ \*\*10\.0 days old\*\* — may be a finished one-off request/);
     expect(lines[2]).toMatch(/^- 📎 반드시 pnpm 으로 _\(recorded .*\)_ ⚠ \*\*5\.0 days old\*\*/);
   });
 });

@@ -215,6 +215,31 @@ function rowCheckout(fileCoverage: string | null | undefined): string | null | u
 const checkoutLabel = (c: string | null | undefined) => (c === undefined ? 'checkout unknown' : c === null ? 'main checkout' : `worktree ${c}`);
 
 /**
+ * T261222-18c8b0: 지시를 저장한 턴의 sessions 행 — user_directives 에는 세션 칸이 없다(스키마 그대로).
+ * 저장 시각(created_at = 마지막으로 다시 말한 때) 뒤 12 시간 안의 행 중 **그 턴 요청(user_intent)에 지시 글이 든** 첫 행만 인정한다.
+ * 글이 안 맞으면 null — 시각만으로 「이 세션」 이라고 추정하지 않는다.
+ */
+type DirectiveSource = { sessionId: string; origin: string | null; checkout: string | null | undefined };
+function directiveSource(db: Database.Database, cols: Set<string>, project: string, directive: string, createdAt: string | null): DirectiveSource | null {
+  if (!createdAt || !cols.has('session_id') || !cols.has('user_intent')) return null;
+  try {
+    const rows = db.prepare(`
+      SELECT session_id, user_intent${cols.has('run_origin') ? ', run_origin' : ''}${cols.has('file_coverage') ? ', file_coverage' : ''}${cols.has('workspace_writes') ? ', workspace_writes' : ''} FROM sessions
+      WHERE project = ? AND timestamp >= datetime(?) AND timestamp <= datetime(?, '+12 hours')
+        AND session_id IS NOT NULL AND user_intent IS NOT NULL
+      ORDER BY timestamp ASC, id ASC LIMIT 50
+    `).all(project, createdAt, createdAt) as Array<{ session_id: string; user_intent: string; run_origin?: string | null; file_coverage?: string | null; workspace_writes?: string | null }>;
+    // user_intent 는 250 자로 잘려 저장된다 — 지시 앞 60 자로 맞춘다
+    const needle = directive.slice(0, 60);
+    const row = rows.find(r => r.user_intent.includes(needle));
+    if (!row) return null;
+    return { sessionId: row.session_id, origin: row.run_origin ?? null, checkout: rowCheckoutWithRoots(row.file_coverage, row.workspace_writes) };
+  } catch {
+    return null;
+  }
+}
+
+/**
  * T261222-82718c: 파일 루트 경로로 본 워크트리 이름 — `…/.ops-wt/<작업 ID>` 면 그 이름(ops-hub 는 작업 ID 로 워크트리를 만든다 ·
  * 작업 뒤 워크트리가 지워져도 경로만으로 읽는다). 그 밖엔 디렉터리가 있으면 checkoutId 로. 본체·모름 = undefined(본체라고 단정하지 않는다).
  */
@@ -766,10 +791,17 @@ function renderFileEvidence(row: {
         // L-77: 날짜 없는 옛 지시가 자동·신규 세션에서 「지금 지시」 로 읽혔다 — DB 기록일(마지막으로 다시 말한 날)을 붙인다.
         // T261222-2ad9ca: 날짜만으로는 끝난 한 번짜리 요청(「…배포해줘」)이 🔴 상시 지시처럼 읽혔다 — 24 시간 넘게 낡았으면 글로 적는다.
         //   날짜 꼬리 모양은 그대로 두고 뒤에 덧붙인다. 「끝났다」 고 단정하지 않는다(db-age 계약).
+        // T261222-18c8b0: 날짜만으로는 다른 작업(다른 세션·워크트리)에서 저장된 🔴 지시를 구별할 수 없었다 — 시:분과 출처 세션을 붙인다.
+        //   출처는 그 턴 요청 글이 맞는 행만(directiveSource) · 못 찾으면 「unknown」 이라고 적는다.
         const nowMs = Date.now();
-        const recorded = (d: { created_at: string | null }) => {
+        const recorded = (d: { directive: string; created_at: string | null }) => {
           const age = staleAge(d.created_at, nowMs);
-          return ` _(recorded ${d.created_at?.slice(0, 10) || '?'} (DB time))_`
+          const s = directiveSource(db, sessionCols, project, d.directive, d.created_at);
+          const from = !s ? 'source session unknown'
+            : `from session ${s.sessionId.slice(0, 8)}`
+              + (s.origin === 'task' || s.origin === 'loop' ? ` [origin ${s.origin}]` : '')
+              + (s.checkout !== undefined && s.checkout !== here ? ` [other checkout: ${checkoutLabel(s.checkout)}]` : '');
+          return ` _(recorded ${d.created_at?.slice(0, 16) || '?'} (DB time) · ${from})_`
             + (age ? ` ⚠ **${age}** — may be a finished one-off request; confirm it still applies before acting` : '');
         };
         const directiveLines = ['## Directives'];
