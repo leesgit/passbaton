@@ -495,6 +495,25 @@ function stateCheckout(db: Database.Database, project: string, base: PickedState
   return rowCheckoutWithRoots(r?.file_coverage, r?.workspace_writes);
 }
 
+/**
+ * T261222-ceb3a1 (자동 세션 V2 3/14 FAIL): 명시 loop(PASSBATON_ROLE=loop)는 기록을 그대로 쓰고 시각만 붙였다 —
+ *   고른 행이 다른 작업 사본(.ops-wt/<작업 ID> ≠ 이 cwd)이거나 역할이 적힌 자동 작업 프롬프트(이 작업 사본의 것이 아님)면
+ *   「from another loop run」 꼬리표를 단다. 기록은 바꾸지 않는다(노출만). 이미 출처 꼬리표(⚠)가 있거나 같은 세션 기록이면 그대로.
+ */
+function loopRunTagged(db: Database.Database, project: string, thisOrigin: RunOrigin, here: string | null, res: PickedState | null): PickedState | null {
+  if (thisOrigin !== 'loop' || !res || res.src === 'none' || res.own || res.meta?.includes('⚠')) return res;
+  let from: string | null | undefined;
+  try { from = stateCheckout(db, project, res); } catch { from = undefined; /* file_coverage 칸 없는 옛 DB */ }
+  const role = stateRole(db, project, res);
+  const otherTask = isTaskCheckout(from) && from !== here;
+  const sameTaskCheckout = isTaskCheckout(here) && from === here;
+  if (!otherTask && !(role && !sameTaskCheckout)) return res;
+  const tag = otherTask
+    ? `⚠ from another loop run — written in ${checkoutLabel(from)} (other task)${role ? ` (role ${role})` : ''}, not ${checkoutLabel(here)}; not this run's own last state`
+    : `⚠ may be from another loop run — written by an automated task (role ${role}) in ${checkoutLabel(from)}; this run's task is not known at session start — check the request before acting on it`;
+  return { ...res, meta: res.meta ? `${res.meta} · ${tag}` : tag };
+}
+
 /** T261222-e30ed3: stateCheckout 과 같은 행을 찾아 그 행의 역할(rowRole) — 칸 없는 옛 DB·못 찾음 = null */
 function stateRole(db: Database.Database, project: string, base: PickedState): string | null {
   try {
@@ -635,7 +654,9 @@ function loadContext(dbPath: string, project: string, source?: string, projectPa
     const here = checkoutId(hookCwd || process.cwd());
     const stateOrigin = readRunOrigin();
     // T261222-79e07a: 본체 cwd 자동 작업은 같은 세션 ID(같은 ops-hub 작업의 재개) 기록을 이 작업의 State 로
-    const picked = selectStateForCheckout(db, readProject, stateOrigin, here, sessionId ?? null);
+    // T261222-ceb3a1: loop 는 고른 기록이 다른 작업 사본·다른 자동 작업 것이면 꼬리표
+    const picked = loopRunTagged(db, readProject, stateOrigin, here,
+      selectStateForCheckout(db, readProject, stateOrigin, here, sessionId ?? null));
     if (picked) {
       // 카드가 있으면 State 는 「마지막으로 기록된 것」일 뿐이다 — 정본은 카드 쪽이다.
       // 컴팩션 직후라도 이 값은 마지막 Stop 이 적은 것이지 컴팩션이 만든 것이 아니다(2.6.1).
