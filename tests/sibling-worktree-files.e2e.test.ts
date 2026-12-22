@@ -105,6 +105,47 @@ describe.skipIf(!built)('T261222-82718c 형제 워크트리 files·Recent 표시
   });
 });
 
+// T261222-cfedb2: 루트 줄이 안 걸리는 꼴(본체 루트 아래 · 루트 없는 E 경로)도 경로 자체가 다른 .ops-wt/<작업 ID> 면 그 파일 줄에 표시
+function seedRaw(dbPath: string, writes: unknown[], edited: string[]) {
+  const db = new Database(dbPath);
+  migrateSchema(db);
+  db.prepare(`INSERT INTO sessions (project, last_work, timestamp, run_origin, file_coverage, workspace_writes, modified_files)
+    VALUES ('game', ?, '2026-12-22 02:00:00', 'task', ?, ?, ?)`)
+    .run(OTHER, JSON.stringify({ source: 'turn_scoped' }), JSON.stringify(writes), JSON.stringify(edited));
+  db.close();
+}
+const fileLine = (lines: string[], name: string) => lines.find(l => l.includes(name) && /\[(E|M|E,M)\]/.test(l)) ?? '';
+
+describe.skipIf(!built)('T261222-cfedb2 files 경로별 다른 작업 폴더 표시', () => {
+  it('⑦ 다른 루트: 본체 루트 아래 .ops-wt/T2 경로면 파일 줄에 other checkout T2 · 자기(T1) 경로는 표시 없음', () => {
+    const { ws, wts, home, dbPath } = workspace();
+    const proj = path.join(ws, 'apps', 'game');
+    seedRaw(dbPath, [{ root: proj, written: [path.join(wts.T2, 'src', 'other.ts'), path.join(wts.T1, 'src', 'mine.ts')] }], []);
+    const lines = recent(start(ws, home, wts.T1));
+    expect(fileLine(lines, 'other.ts')).toContain('(⚠ other checkout T2)');
+    expect(fileLine(lines, 'mine.ts')).not.toContain('other checkout');
+  });
+
+  it('⑧ 루트 없음: 어느 루트에도 안 속한 E 경로가 .ops-wt/T2 면 표시', () => {
+    const { ws, wts, home, dbPath } = workspace();
+    seedRaw(dbPath, [], [path.join(wts.T2, 'src', 'index.ts')]);
+    const lines = recent(start(ws, home, wts.T1));
+    expect(fileLine(lines, 'index.ts')).toContain('[E] (⚠ other checkout T2)');
+  });
+
+  it('⑨ 같은 루트: 자기 워크트리 루트·경로면 표시 없음 · 루트 줄이 이미 표시면 파일 줄 중복 없음', () => {
+    const { ws, wts, home, dbPath } = workspace();
+    seedRaw(dbPath, [{ root: wts.T1, written: [path.join(wts.T1, 'src', 'mine.ts')] }], []);
+    expect(recent(start(ws, home, wts.T1)).join('\n')).not.toMatch(/other (checkout|worktree)/);
+
+    const o = workspace();
+    seedRaw(o.dbPath, [{ root: o.wts.T2, written: [path.join(o.wts.T2, 'src', 'other.ts')] }], []);
+    const lines = recent(start(o.ws, o.home, o.wts.T1));
+    expect(lines.find(l => l.trim().startsWith(o.wts.T2))).toContain('⚠ other worktree T2');
+    expect(fileLine(lines, 'other.ts')).not.toContain('other checkout');
+  });
+});
+
 // T261222-ca81e4 (L-74 하위): State 도 Recent·files 와 같은 규칙 — 칸 없는 행은 파일 루트(.ops-wt/<작업 ID>)로 출처를 본다
 function setState(dbPath: string, text: string, at: string) {
   const db = new Database(dbPath);

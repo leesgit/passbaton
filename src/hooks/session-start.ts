@@ -243,10 +243,14 @@ function directiveSource(db: Database.Database, cols: Set<string>, project: stri
  * T261222-82718c: 파일 루트 경로로 본 워크트리 이름 — `…/.ops-wt/<작업 ID>` 면 그 이름(ops-hub 는 작업 ID 로 워크트리를 만든다 ·
  * 작업 뒤 워크트리가 지워져도 경로만으로 읽는다). 그 밖엔 디렉터리가 있으면 checkoutId 로. 본체·모름 = undefined(본체라고 단정하지 않는다).
  */
-function rootCheckout(root: string): string | undefined {
-  const segs = root.split(/[\\/]+/);
+function opsWtName(p: string): string | undefined {
+  const segs = p.split(/[\\/]+/);
   const i = segs.findIndex(s => s.toLowerCase() === '.ops-wt');
-  if (i >= 0 && segs[i + 1]) return segs[i + 1];
+  return i >= 0 && segs[i + 1] ? segs[i + 1] : undefined;
+}
+function rootCheckout(root: string): string | undefined {
+  const wt = opsWtName(root);
+  if (wt) return wt;
   try {
     const c = fs.existsSync(root) ? checkoutId(root) : null;
     return typeof c === 'string' ? c : undefined;
@@ -688,6 +692,7 @@ function renderFileEvidence(row: {
 
   const shown = flat.slice(0, maxPaths);
   let currentRoot: string | null = null;
+  let rootMarked = false;
 
   for (const e of shown) {
     if (e.root !== currentRoot) {
@@ -695,10 +700,14 @@ function renderFileEvidence(row: {
       // T261222-82718c: 다른 워크트리(작업 ID)의 루트면 루트 줄에 표시 — 남의 작업 경로가 이번 작업 파일처럼 읽혔다
       const rc = here === undefined || !e.root ? undefined : rootCheckout(e.root);
       const otherWt = typeof rc === 'string' && rc !== here ? ` (⚠ other worktree ${rc} — not this checkout's files)` : '';
+      rootMarked = otherWt !== '';
       if (e.root) out.push(`  ${e.root}:${otherWt}`);
     }
     const rel = e.root && key(e.p).startsWith(key(e.root) + '/') ? e.p.slice(e.root.length + 1) : e.p;
-    out.push(`    ${rel} [${e.mark}]`);
+    // T261222-cfedb2: 루트 줄이 안 걸려도(본체 루트 아래 · 루트 없음) 경로 자체가 다른 .ops-wt/<작업 ID> 면 그 줄에 표시
+    const pc = here === undefined || rootMarked ? undefined : opsWtName(e.p);
+    const otherPath = pc !== undefined && pc !== here ? ` (⚠ other checkout ${pc})` : '';
+    out.push(`    ${rel} [${e.mark}]${otherPath}`);
   }
 
   if (flat.length > shown.length) {
