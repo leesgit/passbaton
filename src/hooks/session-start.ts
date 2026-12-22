@@ -1411,7 +1411,9 @@ function renderFileEvidence(row: {
         sessionLines.push(`- [${session.timestamp ? dbTimeKey(session.timestamp).slice(0, 16) : '?'}]${tag} ${work} _(${viaWithBasis(session.summary_source, session.summary_basis)})_`);
         // T261222-fa8344 (채점 #62 manager 9/10): 파일을 안 고친 세션은 State 를 덮지 않는다 — 위 State 가 이 첫 줄보다 이르면 한 줄 안내.
         //   State 줄에 이미 뒤 기록 경고가 붙었으면·같은 글이면·이번 작업 묶음(같은 키·같은 역할) 밖의 줄이면 적지 않는다. 기록은 그대로 · 노출만.
-        if (i === 0 && shownStateAt && session.timestamp && !stateHasNewerNote && workKey !== shownStateText
+        // T261222-166f12 (pbaudit #73 묶음 B 5/6): 첫 줄 글이 State 와 같아도 시각이 더 늦으면 다른(더 나중) 실행이다 — 같은 글 제외를 뺐다.
+        //   같은 시각(State 가 바로 그 행)이면 아래 `<` 비교로 여전히 없음.
+        if (i === 0 && shownStateAt && session.timestamp && !stateHasNewerNote
           && (!keyScoped || sameKey(session)) && (!roleScoped || sameRoleRow(session))
           && dbTimeKey(shownStateAt) < dbTimeKey(session.timestamp)) {
           sessionLines.push(`  ⚠ newer than State above (State recorded ${dbTimeKey(shownStateAt).slice(0, 16)} DB time) — later turns did not overwrite State; this line is the latest record.`);
