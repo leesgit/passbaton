@@ -148,7 +148,8 @@ describe.skipIf(!built)('PB156-100 대화 카드의 State — 확인된 loop 기
     seed(dbPath, ROWS, { state: ROWS[1].work, at: '2026-10-23 02:00:01' });
     expect(stateLines(start(ws, proj, 'loop'))).toEqual([
       // T261222-e786c1: loop 카드는 loop 행(03:00~05:00)도 적격이다 — State(02:00:01)가 가장 새 행(05:00)보다 낡았다는 꼬리표
-      `📍 **State**: ${ROWS[1].work} _(via unknown · recorded 2026-10-23 02:00 (DB time) · origin unknown · written by an earlier run, not this run's own last state · older than latest session (179m))_`,
+      // T261222-874043: loop 카드는 라벨에도 출처(다른 실행의 기록)를 적는다 — 역할·작업 사본 없는 행이라 「another run」
+      `📍 **Record from another run** (automated session — written by an earlier run, not this run's own last state; this run's task prompt is the source of truth): ${ROWS[1].work} _(via unknown · recorded 2026-10-23 02:00 (DB time) · origin unknown · written by an earlier run, not this run's own last state · older than latest session (179m))_`,
     ]);
   });
 

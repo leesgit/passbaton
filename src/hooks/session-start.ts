@@ -747,10 +747,28 @@ function loadContext(dbPath: string, project: string, source?: string, projectPa
       // 컴팩션 직후라도 이 값은 마지막 Stop 이 적은 것이지 컴팩션이 만든 것이 아니다(2.6.1).
       // L-76 확장: 헤드리스(자동) 실행은 워크트리·본체 어디서든 이 값이 **다른 실행의 기록**이다 — 정본은 작업 프롬프트
       // ops-next (T261222-2d4fe2): PASSBATON_ROLE=task(서로 독립된 자동 작업)면 다른 작업의 기록이라고 가장 먼저 적는다
+      // T261222-874043 (L-74 재발 · pbaudit #44 V2 2/8): loop 출처(PASSBATON_ROLE=loop · .ops-wt 작업 사본 cwd) 카드는 라벨이 「📍 **State**」 그대로라
+      //   다른 자동 작업의 결론이 이 실행의 상태로 읽혔다(meta 꼬리표는 괄호 안 · 빠지는 경로도 있었다). 라벨 자체에 출처를 적는다 — 기록은 그대로 · 노출만.
+      //   같은 작업 사본(.ops-wt/<이 작업 ID>)에서 적힌 행 = 이 작업의 앞선 실행 · 역할이 적힌 행·다른 작업 사본 행 = 다른 자동 작업 · 그 밖 = 다른 실행.
+      let loopLabel: string | null = null;
+      if (stateOrigin === 'loop' && picked.src !== 'none' && !picked.own && !picked.keyed) {
+        const inThisTaskCheckout = isTaskCheckout(here) && (picked.meta?.includes(` · this checkout (${checkoutLabel(here)})`) ?? false);
+        if (inThisTaskCheckout) {
+          loopLabel = '📍 **Earlier state in this task checkout** (written by an earlier run in this worktree — this task\'s prompt is the source of truth)';
+        } else {
+          let from: string | null | undefined;
+          try { from = stateCheckout(db, readProject, picked); } catch { from = undefined; /* file_coverage 칸 없는 옛 DB */ }
+          const byAutoTask = stateRole(db, readProject, picked) !== null || (isTaskCheckout(from) && from !== here);
+          loopLabel = byAutoTask
+            ? '📍 **Record from another automated task (not this one)** (written by a different automated run — not this run\'s state; this task\'s prompt is the source of truth)'
+            : '📍 **Record from another run** (automated session — written by an earlier run, not this run\'s own last state; this run\'s task prompt is the source of truth)';
+        }
+      }
       const stateLabel = picked.keyed ? '📍 **Earlier state of this task** (same task key — written by an earlier run of this task; this task\'s prompt is the source of truth)'
         : stateKey ? '📍 **State of this task**'
         : picked.own ? '📍 **Earlier state of this run** (same session ID — written before this resume; this task\'s prompt is the source of truth)'
         : stateOrigin === 'task' ? '📍 **Last state of another task (not this one)** (independent automated task — this task\'s prompt is the source of truth)'
+        : loopLabel ? loopLabel
         : isHeadless() ? '📍 **Record from another run** (headless/automated session — not this run\'s state; this run\'s task prompt is the source of truth)'
         : card?.anyRead ? '📍 **Last recorded state** (DB · may be stale — the resume card above wins)'
         : source === 'compact' ? '📍 **Last recorded state** (DB · from the last Stop, not from this compaction)'
