@@ -33,6 +33,19 @@ export function staleAge(t: string | null | undefined, nowMs: number, hours = ST
 }
 
 /**
+ * T261222-3a76bc: 낡지 않은(hours 이내) 기록의 경과 글 — `N hours ago` / `under 1 hour ago`.
+ *   낡은 기록은 staleAge 가 나이를 적으므로 null. 모양이 다르거나 미래 시각이면 null(지어내지 않는다).
+ */
+export function freshAgo(t: string | null | undefined, nowMs: number, hours = STALE_HOURS): string | null {
+  const ms = dbTimeMs(t);
+  if (ms === undefined) return null;
+  const ageH = (nowMs - ms) / 3_600_000;
+  if (ageH < 0 || ageH > hours) return null;
+  const h = Math.floor(ageH);
+  return h < 1 ? 'under 1 hour ago' : `${h} hour${h === 1 ? '' : 's'} ago`;
+}
+
+/**
  * T261222-a70939: Directive 카드용 낡음 글. staleAge 와 같되 기록일이 없거나 DB 시각 모양이 아니면
  *   「record date unknown」 을 돌려준다 — 날짜 없는 high 가 「recorded ? 」 와 함께 🔴 새 지시처럼 남았다.
  *   날짜를 모르면 새롭다고 단정하지 않는다(🔴 를 뗀다). 시간대는 지어내지 않는다.

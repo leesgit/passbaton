@@ -20,7 +20,7 @@ import { handoverBeforeBoundary } from '../utils/handover.js';
 import { readRunOrigin, readTaskKey, readTaskId, readOpsTaskId, readTaskRole, readScope, isHeadless, isAutomatedRun, type RunOrigin } from '../utils/run-origin.js';
 import { viaWithBasis } from '../utils/summary-source.js';
 import { readRoutingDeclaration, releaseCommand, routedBlock, currentRoute, routeClearedBlock, isWorkspaceRootCwd, routeRowId, recordAttribution } from '../utils/routing.js';
-import { staleAge, directiveAge } from '../utils/db-age.js';
+import { staleAge, directiveAge, freshAgo } from '../utils/db-age.js';
 import { hotFileLabels } from '../utils/hot-files.js';
 
 interface SessionInput {
@@ -1739,7 +1739,9 @@ function renderFileEvidence(row: {
             : `from session ${s.sessionId.slice(0, 8)}`
               + (s.origin === 'task' || s.origin === 'loop' ? ` [origin ${s.origin}]` : '')
               + (s.checkout !== undefined && s.checkout !== here ? ` [other checkout: ${checkoutLabel(s.checkout)}]` : '');
-          return ` _(recorded ${d.created_at?.slice(0, 16) || '?'} (DB time) · ${from})_`
+          // T261222-3a76bc (pbaudit #90 V4): 24 시간 안 지시에도 경과를 적는다 — 낡은 지시는 아래 ⚠ 가 나이를 적는다
+          const ago = age ? null : freshAgo(d.created_at, nowMs);
+          return ` _(recorded ${d.created_at?.slice(0, 16) || '?'} (DB time)${ago ? ` · ${ago}` : ''} · ${from})_`
             + (age ? ` ⚠ **${age}** — may be a finished one-off request; confirm it still applies before acting` : '')
             + (age && d.priority === 'high' ? ' · demoted from high (stale)' : '');
         };

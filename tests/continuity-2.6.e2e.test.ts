@@ -515,7 +515,7 @@ describe.skipIf(!built)('UserPromptSubmit — 기계 턴에서는 지시문을 �
     db.close();
     const lines = sessionStart(proj, ws).split('\n').filter(l => /^- (🔴|📎) /.test(l));
     expect(lines.length).toBe(2);
-    expect(lines[0]).toMatch(/^- 🔴 절대 main 에 직접 푸시하지 마 _\(recorded \d{4}-\d{2}-\d{2} \d{2}:\d{2} \(DB time\) · source session unknown\)_$/);
+    expect(lines[0]).toMatch(/^- 🔴 절대 main 에 직접 푸시하지 마 _\(recorded \d{4}-\d{2}-\d{2} \d{2}:\d{2} \(DB time\) · (under 1 hour|1 hour) ago · source session unknown\)_$/);
     expect(lines[1]).toBe('- 📎 반드시 31게임 묶음을 배포할 것 _(recorded ? (DB time) · source session unknown)_ ⚠ **record date unknown** — may be a finished one-off request; confirm it still applies before acting · demoted from high (stale)');
   });
 
@@ -534,8 +534,9 @@ describe.skipIf(!built)('UserPromptSubmit — 기계 턴에서는 지시문을 �
     db.close();
     // 고정 날짜라 시간이 지나면 강등(📎)된다 — 아이콘은 이 시험의 대상이 아니다
     const lines = sessionStart(proj, ws).split('\n').filter(l => /^- (🔴|📎) /.test(l));
-    expect(lines.find(l => l.includes('31게임'))).toContain('_(recorded 2026-12-21 10:00 (DB time) · from session abcdef12 [origin task] [other checkout: worktree T261221-aaaaaa])_');
-    expect(lines.find(l => l.includes('직접 푸시'))).toContain('_(recorded 2026-12-21 11:00 (DB time) · source session unknown)_');
+    // T261222-3a76bc: 24 시간 안이면 「· N hours ago」 가 끼인다(고정 날짜라 실행 시각에 따라 다름)
+    expect(lines.find(l => l.includes('31게임'))).toMatch(/_\(recorded 2026-12-21 10:00 \(DB time\)( · \d+ hours? ago)? · from session abcdef12 \[origin task\] \[other checkout: worktree T261221-aaaaaa\]\)_/);
+    expect(lines.find(l => l.includes('직접 푸시'))).toMatch(/_\(recorded 2026-12-21 11:00 \(DB time\)( · \d+ hours? ago)? · source session unknown\)_/);
   });
 
   it('T261222-2ad9ca: 24 시간 넘게 낡은 지시에는 낡음 표시 · 새 지시에는 없음 · 개수·순서 그대로', () => {
@@ -550,7 +551,7 @@ describe.skipIf(!built)('UserPromptSubmit — 기계 턴에서는 지시문을 �
     const out = sessionStart(proj, ws);
     const lines = out.split('\n').filter(l => /^- (🔴|📎) /.test(l));
     expect(lines.length).toBe(3);
-    expect(lines[0]).toMatch(/^- 🔴 절대 main 에 직접 푸시하지 마 _\(recorded \d{4}-\d{2}-\d{2} \d{2}:\d{2} \(DB time\) · source session unknown\)_$/);
+    expect(lines[0]).toMatch(/^- 🔴 절대 main 에 직접 푸시하지 마 _\(recorded \d{4}-\d{2}-\d{2} \d{2}:\d{2} \(DB time\) · (under 1 hour|1 hour) ago · source session unknown\)_$/);
     // T261222-b4f4c6: 낡은 high 는 🔴 → 📎 강등 + 강등 표시
     expect(lines[1]).toMatch(/^- 📎 반드시 31게임 묶음을 배포할 것 _\(recorded \d{4}-\d{2}-\d{2} \d{2}:\d{2} \(DB time\) · source session unknown\)_ ⚠ \*\*10\.0 days old\*\* — may be a finished one-off request; confirm it still applies before acting · demoted from high \(stale\)$/);
     expect(lines[2]).toMatch(/^- 📎 반드시 pnpm 으로 _\(recorded .*\)_ ⚠ \*\*5\.0 days old\*\*/);
