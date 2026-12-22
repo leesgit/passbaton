@@ -6,7 +6,7 @@ import { logger } from './logger.js';
 import { contextCache, makeContextKey, invalidateContext } from './cache.js';
 import { hotFileLabels } from './hot-files.js';
 import { isAutomatedRun } from './run-origin.js';
-import { staleAge } from './db-age.js';
+import { directiveAge } from './db-age.js';
 
 // ===== 타입 정의 =====
 
@@ -386,10 +386,11 @@ export async function getCompactContext(project: string): Promise<string> {
     //   훅 카드·MCP session_start 와 같게 기록일(DB 시각)을 붙이고, 24 시간 넘게 낡았으면 🔴 를 떼고 경과를 적는다.
     const nowMs = Date.now();
     const dirs = context.directives.map(d => {
-      const age = staleAge(d.created_at, nowMs);
+      // T261222-a70939: 기록일이 없으면(옛 캐시 모양 포함) 꼬리를 생략했고 🔴 가 남았다 — 늘 꼬리를 붙이고 날짜 없음도 🔴 를 뗀다.
+      const age = directiveAge(d.created_at, nowMs);
       return `${d.priority === 'high' && !age ? '🔴' : '📎'} ${d.directive}`
-        + (d.created_at !== undefined ? ` _(recorded ${d.created_at?.slice(0, 16) || '?'} (DB time)`
-          + (age ? ` · ⚠ ${age} — may be a finished one-off request; confirm it still applies before acting` : '') + ')_' : '');
+        + ` _(recorded ${d.created_at?.slice(0, 16) || '?'} (DB time)`
+        + (age ? ` · ⚠ ${age} — may be a finished one-off request; confirm it still applies before acting` : '') + ')_';
     }).join(' | ');
     lines.push(`**Directives**: ${dirs}`);
   }

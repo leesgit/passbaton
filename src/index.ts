@@ -33,7 +33,7 @@ import Database from 'better-sqlite3';
 import { tokenizeQuery, buildFtsQuery } from './utils/tokenize.js';
 import { migrateSchema } from './db/migrate.js';
 import { buildResumeCard } from './utils/resume-card.js';
-import { staleAge } from './utils/db-age.js';
+import { directiveAge } from './utils/db-age.js';
 import { isAutomatedRun } from './utils/run-origin.js';
 import { writeActiveContext } from './utils/active-context.js';
 import { resolveWorkspaceRoot } from './utils/workspace.js';
@@ -984,7 +984,7 @@ async function handleTool(name: string, args: Record<string, unknown>): Promise<
             //   기록일(DB 시각)을 붙이고 24 시간 넘게 낡았으면 경과일을 적는다. 「끝났다」 고 단정하지 않는다(db-age 계약).
             const nowMs = Date.now();
             lines.push(`**Directives**: ${directives.map(d => {
-              const age = staleAge(d.created_at, nowMs);
+              const age = directiveAge(d.created_at, nowMs); // T261222-a70939: 날짜 없음도 🔴 떼기
               // T261222-7fabc0 (#66·#67 묶음 C): 낡은 high 는 🔴 를 뗀다 — 훅 카드(session-start)·압축 복구 카드와 같은 계약.
               return `${d.priority === 'high' && !age ? '🔴' : '📎'} ${d.directive} _(recorded ${d.created_at?.slice(0, 16) || '?'} (DB time)`
                 + (age ? ` · ⚠ ${age} — may be a finished one-off request; confirm it still applies before acting` : '')

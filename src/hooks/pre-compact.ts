@@ -12,7 +12,7 @@ import Database from 'better-sqlite3';
 import { isEnabled } from '../utils/config.js';
 import { detectWorkspaceRoot } from '../utils/workspace.js';
 import { revalidateDirective } from '../utils/directive.js';
-import { staleAge } from '../utils/db-age.js';
+import { directiveAge } from '../utils/db-age.js';
 import { isAutomatedRun } from '../utils/run-origin.js';
 import { migrateSchema } from '../db/migrate.js';
 import { readTailLines } from '../utils/compact-id.js';
@@ -216,7 +216,8 @@ async function main() {
         .filter((d, i, all) => d.directive && all.findIndex(x => x.directive === d.directive) === i)
         // T261222-0b371d: 끝난 사람 세션의 한 번짜리 🔴 요청(「31게임」 등)이 loop 의 압축 복구 카드에 「MUST FOLLOW」 로 실렸다 —
         //   사람 세션은 싣되 날짜·경과를 붙이고 🔴 를 뗀다(자동 실행은 위 automated 에서 통째로 뺐다 · T261222-d74730).
-        .map(d => ({ ...d, age: staleAge(d.created_at, nowMs) }))
+        // T261222-a70939: 기록일 없음·모양 다름도 낡음과 같이(🔴 떼기 · 「record date unknown」).
+        .map(d => ({ ...d, age: directiveAge(d.created_at, nowMs) }))
         .slice(0, 10);
 
       if (directives.length > 0) {

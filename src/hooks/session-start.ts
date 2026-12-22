@@ -20,7 +20,7 @@ import { handoverBeforeBoundary } from '../utils/handover.js';
 import { readRunOrigin, readTaskKey, readTaskId, readOpsTaskId, readTaskRole, readScope, isHeadless, isAutomatedRun, type RunOrigin } from '../utils/run-origin.js';
 import { viaWithBasis } from '../utils/summary-source.js';
 import { readRoutingDeclaration, releaseCommand, routedBlock, currentRoute, routeClearedBlock, isWorkspaceRootCwd, routeRowId, recordAttribution } from '../utils/routing.js';
-import { staleAge } from '../utils/db-age.js';
+import { staleAge, directiveAge } from '../utils/db-age.js';
 import { hotFileLabels } from '../utils/hot-files.js';
 
 interface SessionInput {
@@ -1582,7 +1582,8 @@ function renderFileEvidence(row: {
         .filter((d, i, all) => d.directive && all.findIndex(x => x.directive === d.directive) === i)
         // T261222-b4f4c6 (pbaudit #25): 24 시간 넘게 다시 말하지 않은 high 는 강등한다 — 🔴 를 떼고, 예산 부족 때 강제로 넣지 않고,
         //   새 지시들 뒤로 보낸다(안정 정렬 · 같은 무리 안 순서는 SQL 그대로). 끝난 한 번짜리 「…배포」 가 5/6 카드에 🔴 로 남았다.
-        .map(d => ({ ...d, age: staleAge(d.created_at, nowMs) }))
+        // T261222-a70939: 기록일 없음·모양 다름도 낡음과 같이 다룬다(🔴 떼기 · 「record date unknown」) — directiveAge.
+        .map(d => ({ ...d, age: directiveAge(d.created_at, nowMs) }))
         // T261222-bcd391: 24 시간 안이라도 그 턴이 완료를 보고한 high 는 「완료 추정」 으로 강등(🔴 떼기 · 예산 강제 포함 안 함 · 뒤로).
         //   출처 조회는 강등 후보(high)만 한다 — 그 밖 행은 아래 recorded() 가 지금처럼 조회.
         // T261222-03e8f2 (루트 표본 4/6 에 끝난 지시가 남음): 완료 추정은 강등이 아니라 카드에서 뺀다(원장에 likely-done 으로 남김).
