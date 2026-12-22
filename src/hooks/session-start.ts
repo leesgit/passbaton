@@ -317,6 +317,13 @@ function selectStateForCheckout(db: Database.Database, project: string, thisOrig
     return { ...base, meta: base.meta ? `${base.meta} · ${tag}` : tag };
   };
 
+  if (here === null && thisOrigin === 'loop') {
+    // T261222-c352fc (L-74 재발): loop 의 selectState 는 active_context 를 바로 돌려준다 — 본체에서 **명시적으로** 적힌
+    //   최신 적격 행(loop 행 포함)이 있으면 그것을 먼저 쓴다. 없으면 아래 기존 경로(워크트리 출처 처리)로.
+    const own = rows.filter(r => rowCheckoutWithRoots(r.file_coverage, r.workspace_writes) === null).find(worked);
+    if (own) return pick(own, `this checkout (${checkoutLabel(null)}) · written by an earlier run, not this run's own last state`);
+  }
+
   if (here === null) {
     // L-76 후속: 본체 cwd — 기존 선택이 워크트리에서 적힌 것일 때만 손댄다(본체·모름 출처면 그대로).
     // 워크트리 행을 뺀 최신 적격 행(본체 + 체크아웃 모름 옛 행)으로 바꾸고, 없으면 출처 꼬리표만 붙인다.
@@ -330,7 +337,8 @@ function selectStateForCheckout(db: Database.Database, project: string, thisOrig
     return row ? pick(row, `${checkoutLabel(rowCheckout(row.file_coverage))} · newer worktree records excluded (latest was from ${checkoutLabel(from)})`) : tagged(base, from);
   }
 
-  const mine = rows.filter(r => rowCheckout(r.file_coverage) === here);
+  // T261222-c352fc: 칸 없는 행도 파일 루트가 모두 이 워크트리(.ops-wt/<작업 ID>)면 이 작업의 기록으로 본다
+  const mine = rows.filter(r => rowCheckoutWithRoots(r.file_coverage, r.workspace_writes) === here);
   const row = mine.find(worked) ?? mine[0];
   if (row) return pick(row, `this checkout (${checkoutLabel(here)})`);
 
