@@ -142,7 +142,8 @@ describe.skipIf(!built)('T261222-589749 실행 범위 거름 보강', () => {
     for (const [cwd, role] of [[wt, 'loop'], [proj, 'task']] as const) {
       const out = start(ws, home, cwd, { PASSBATON_ROLE: role, PASSBATON_SCOPE: 'pbaudit' });
       const label = `${role}@${cwd === wt ? 'worktree' : 'root'}`;
-      expect(stateLine(out), label).toContain('Earlier state of scope pbaudit');
+      // root-cwd task runs label it as another task's record of the same scope (28abde5); worktree loop keeps the scope header
+      expect(stateLine(out), label).toMatch(cwd === wt ? /Earlier state of scope pbaudit/ : /Record from another automated task \(task T261222-aaaaaa · same scope pbaudit\)/);
       expect(stateLine(out), label).toContain(SCOPED);
       const recent = recentLines(out);
       expect(recent.length, label).toBeGreaterThan(0);

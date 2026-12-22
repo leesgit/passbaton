@@ -12,6 +12,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
 import { migrateSchema } from '../src/db/migrate.js';
+import { ensureServerTables } from './helpers/server-schema.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const SESSION_START = path.resolve(here, '../dist/hooks/session-start.js');
@@ -38,6 +39,7 @@ function card(headless: boolean): string {
   fs.mkdirSync(home);
   const db = new Database(path.join(ws, '.claude', 'sessions.db'));
   migrateSchema(db);
+  ensureServerTables(db);
   db.exec(`CREATE TABLE IF NOT EXISTS hot_paths (
     id INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT NOT NULL, file_path TEXT NOT NULL,
     access_count INTEGER DEFAULT 1, last_accessed DATETIME DEFAULT CURRENT_TIMESTAMP,

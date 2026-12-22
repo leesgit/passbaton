@@ -85,7 +85,9 @@ describe.skipIf(!built)('T261222-974cf8 PASSBATON_TASK 카드 계약', () => {
     expect(out).toContain('## Directives');
     expect(out).toContain(DIRECTIVE);
     const line = stateLine(out);
-    expect(line).toContain(OTHER);
+    // main-cwd human card: worktree task records are excluded (7d4a4c3) — State is the newest main-checkout row
+    expect(line).toContain(MINE_EARLY);
+    expect(line).not.toContain(OTHER);
     expect(line).not.toContain('same task ID');
     expect(out).not.toContain('표시 안 함');
   });

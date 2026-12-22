@@ -15,6 +15,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
 import Database from 'better-sqlite3';
+import { migrateSchema } from '../src/db/migrate.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const SESSION_START = path.resolve(here, '../dist/hooks/session-start.js');
@@ -84,6 +85,8 @@ describe.skipIf(!built)('L-74 recurrence — State from an old active_context wh
     fs.mkdirSync(path.join(ws, '.claude'), { recursive: true });
     fs.mkdirSync(path.join(ws, 'home'), { recursive: true });
     const dbPath = path.join(ws, '.claude', 'sessions.db');
+    // Hooks alone never create the full schema (the MCP server / PostToolUse do) — start from a migrated DB like a real install.
+    { const d0 = new Database(dbPath); migrateSchema(d0); d0.close(); }
 
     hook(SESSION_START, ws, { cwd: ws, session_id: 's1' });
     const c = new Convo(ws, 's1');

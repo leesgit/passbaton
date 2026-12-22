@@ -87,9 +87,10 @@ describe.skipIf(!built)('T261222-83e2af 작업 키로 State·Recent 한정', () 
     for (const l of recentLines(out)) expect(l).toContain('[other task]');
   });
 
-  it('키 없음: 기존 동작(active_context) · [other task] 꼬리표 없음', () => {
+  it('키 없음: loop 는 직전 loop 결론을 싣지 않는다(T261222-7f46eb) · [other task] 꼬리표 없음', () => {
     const out = card(undefined);
-    expect(stateLine(out)).toContain(OTHER);
+    expect(stateLine(out)).toContain('none (previous loop conclusion withheld)');
+    expect(stateLine(out)).not.toContain(OTHER);
     expect(stateLine(out)).not.toContain('same task key');
     expect(out).not.toContain('[other task]');
     expect(out).not.toContain('none (other task)');

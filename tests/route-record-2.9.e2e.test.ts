@@ -118,7 +118,8 @@ describe.skipIf(!built)('P4-200 — routing.record = target', () => {
       [p2]: { project: 'game-a', fact: 'GAMEA-FACT' },
       [p3]: { project: 'game-a', fact: null },
       [p4]: { project: 'game-b', fact: 'GAMEB-FACT' },
-      [p5]: { project: root, fact: 'ROOT-COMMIT' },
+      // the back-to-root turn now records its own answer (first-statement ladder) instead of the transcript's commit
+      [p5]: { project: root, fact: 'BACK-FACT' },
     };
     const rows = allRows(dbPath);
     expect(rows.map(r => r.prompt_id)).toEqual([p1, p2, p3, p4, p5]);          // re-fire of p2 not stored twice

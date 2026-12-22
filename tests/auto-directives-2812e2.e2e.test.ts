@@ -13,6 +13,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
 import { migrateSchema } from '../src/db/migrate.js';
+import { ensureServerTables } from './helpers/server-schema.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const SESSION_START = path.resolve(here, '../dist/hooks/session-start.js');
@@ -46,6 +47,7 @@ function workspace(name: string) {
   fs.mkdirSync(home);
   const db = new Database(path.join(ws, '.claude', 'sessions.db'));
   migrateSchema(db);
+  ensureServerTables(db);
   db.prepare(`INSERT INTO sessions (project, last_work, timestamp, run_origin, file_coverage, workspace_writes, modified_files)
     VALUES ('game', '점수판을 고쳤습니다.', '2026-12-21 21:54:00', 'unknown', '{"source":"turn_scoped"}', '[]', '["src/a.ts"]')`).run();
   db.prepare("INSERT INTO user_directives (project, directive, priority, created_at) VALUES ('game', ?, 'high', datetime('now'))").run(DIRECTIVE);

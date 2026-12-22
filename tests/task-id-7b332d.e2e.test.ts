@@ -112,7 +112,10 @@ describe.skipIf(!built)('T261222-7b332d 작업 ID 로 State·Recent 한정', () 
 
   it('환경변수 없음: 기존 동작(active_context) · 건수 줄 없음', () => {
     const out = card(undefined);
-    expect(stateLine(out)).toContain(OTHER);
+    // main-cwd human card: worktree task records are excluded (7d4a4c3) — State is the newest main-checkout row
+    expect(stateLine(out)).toContain(MINE_EARLY);
+    expect(stateLine(out)).toContain('newer worktree records excluded');
+    expect(stateLine(out)).not.toContain(OTHER);
     expect(stateLine(out)).not.toContain('same task ID');
     expect(out).not.toContain('표시 안 함');
   });

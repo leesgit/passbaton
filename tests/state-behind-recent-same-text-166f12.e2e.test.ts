@@ -65,9 +65,9 @@ describe.skipIf(!built)('T261222-166f12 같은 글 · 더 늦은 Recent 첫 줄 
     const recent = recentLines(out);
     expect(recent[0]).toMatch(/^- \[2026-12-22 05:40\] /);
     expect(recent[0]).toContain(WORKED);
-    const all = lines(out);
-    expect(all[all.indexOf(recent[0]) + 1]).toBe(`  ${NOTE} (State recorded 2026-12-22 05:12 DB time) — later turns did not overwrite State; this line is the latest record.`);
-    expect(out.split(NOTE).length - 1).toBe(1);
+    // The State block already reports the newer no-change session (stateHasNewerNote), so the per-row note is not repeated.
+    expect(out).toContain('⚠ **Newer sessions exist** — newest Recent record 2026-12-22 05:40 (DB time) is later than this State');
+    expect(out.split(NOTE).length - 1).toBe(0);
   });
 
   it('같은 시각(State 가 Recent 첫 줄 그 행): 안내 없음', () => {

@@ -123,9 +123,11 @@ describe('ops-next PASSBATON_ROLE=task — 독립 자동 작업 (T261222-2d4fe2)
     for (const role of ['loop', undefined]) {
       const out = cardFor(role);
       expect(out, String(role)).toContain('📍 **');
-      expect(out, String(role)).not.toContain('another task');
+      expect(out, String(role)).not.toContain('Last state of another task (not this one)');
       expect(out, String(role)).not.toContain('records of other tasks');
     }
+    // the human (unknown) card carries no automated-run warning at all; loop runs get one (4073ab7)
+    expect(cardFor(undefined)).not.toContain('another task');
   });
 });
 

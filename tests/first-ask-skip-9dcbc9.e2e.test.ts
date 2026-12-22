@@ -9,6 +9,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
 import { migrateSchema } from '../src/db/migrate.js';
+import { ensureServerTables } from './helpers/server-schema.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const SESSION_START = path.resolve(here, '../dist/hooks/session-start.js');
@@ -37,6 +38,7 @@ function card(ask: string): string {
   fs.mkdirSync(home);
   const db = new Database(path.join(ws, '.claude', 'sessions.db'));
   migrateSchema(db);
+  ensureServerTables(db);
   db.prepare("INSERT INTO user_directives (project, directive, priority, created_at) VALUES ('game', ?, 'high', datetime('now'))").run(DIRECTIVE);
   db.prepare("INSERT INTO memories (content, memory_type, project, importance) VALUES (?, 'decision', 'game', 8)").run(MEMORY);
   db.close();

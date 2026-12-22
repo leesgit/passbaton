@@ -495,14 +495,17 @@ describe.skipIf(!built)('UserPromptSubmit — 기계 턴에서는 지시문을 �
     const { ws, proj, dbPath } = monorepo('game');
     const db = new Database(dbPath);
     const dir = db.prepare("INSERT INTO user_directives (project, directive, priority, context, created_at) VALUES ('game', ?, ?, ?, ?)");
-    dir.run('게임 코어에는 float 을 쓰지 말 것', 'high', '게임 코어에는 float 을 쓰지 말 것', '2026-11-03 09:15:00');
+    // The text must pass the current directive rules (revalidateDirective) or the card drops it before rendering.
+    dir.run('반드시 게임 코어에는 float 을 쓰지 말 것', 'high', '반드시 게임 코어에는 float 을 쓰지 말 것', '2026-11-03 09:15:00');
     dir.run('반드시 pnpm 으로', 'normal', '반드시 pnpm 으로', '2026-12-20 18:40:00');
     db.close();
     const out = sessionStart(proj, ws);
     expect(out).toContain('## Directives');
     // T261222-b4f4c6: 24 시간 넘은 high 는 🔴 를 떼고 강등된다(날짜는 그대로)
-    expect(out).toContain('- 📎 게임 코어에는 float 을 쓰지 말 것 _(recorded 2026-11-03 09:15 (DB time) · source session unknown)_');
-    expect(out).toContain('- 📎 반드시 pnpm 으로 _(recorded 2026-12-20 18:40 (DB time) · source session unknown)_');
+    // Fixed past dates: both are older than 24 h whenever the suite runs, so each line also carries the stale suffix.
+    expect(out).toContain('- 📎 반드시 게임 코어에는 float 을 쓰지 말 것 _(recorded 2026-11-03 09:15 (DB time) · source session unknown)_ ⚠ **');
+    expect(out).toContain('- 📎 반드시 pnpm 으로 _(recorded 2026-12-20 18:40 (DB time) · source session unknown)_ ⚠ **');
+    expect(out).toContain('demoted from high (stale)');
   });
 
   it('T261222-cb2407: 기록일이 NULL 인 high 지시는 날짜 「?」 와 「record date unknown」 표시 · 🔴 없음 · 날짜 있는 새 지시는 🔴 와 날짜', () => {
@@ -689,7 +692,8 @@ describe.skipIf(!built)('MCP 읽기 전용 모드 (PASSBATON_READONLY)', () => {
     const res = rpc(ws, HUMAN, [{ name: 'session_start', arguments: { project: 'game' } }]);
     const text = res.find(m => m.id === 2).result.content[0].text as string;
     const line = text.split('\n').find(l => l.startsWith('**Directives**: ')) ?? '';
-    expect(line).toContain(`🔴 반드시 31게임 묶음을 배포할 것 _(recorded ${old.slice(0, 16)} (DB time) · ⚠ 11.0 days old — may be a finished one-off request)_`);
+    // T261222-b4f4c6: a high directive older than 24 h loses 🔴 and is marked as demoted
+    expect(line).toContain(`📎 반드시 31게임 묶음을 배포할 것 _(recorded ${old.slice(0, 16)} (DB time) · ⚠ 11.0 days old — may be a finished one-off request; confirm it still applies before acting · demoted from high (stale))_`);
     expect(line).toContain(`🔴 절대 main 에 직접 푸시하지 마 _(recorded ${fresh.slice(0, 16)} (DB time))_`);
     expect(line).not.toMatch(/직접 푸시하지 마 _\(recorded [^)]*\(DB time\) · ⚠/);
   });

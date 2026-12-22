@@ -67,10 +67,9 @@ describe.skipIf(!built)('T261222-fa8344 Recent 시각 · State 뒤처짐 안내'
     expect(recent[0]).toMatch(/^- \[2026-12-22 03:40\] /);
     expect(recent[0]).toContain(IDLE);
     expect(recent.find(l => l.includes(WORKED))).toMatch(/^- \[2026-12-22 03:13\] /);
-    const all = lines(out);
-    const next = all[all.indexOf(recent[0]) + 1];
-    expect(next).toBe(`  ${NOTE} (State recorded 2026-12-22 03:13 DB time) — later turns did not overwrite State; this line is the latest record.`);
-    expect(out.split(NOTE).length - 1).toBe(1);
+    // The State block already reports the newer no-change session (stateHasNewerNote), so the per-row note is not repeated.
+    expect(out).toContain('⚠ newer sessions without file changes: 1');
+    expect(out.split(NOTE).length - 1).toBe(0);
   });
 
   it('State 가 가장 새 기록(파일 안 고친 행이 더 이름): 안내 없음 · 시각은 그대로', () => {

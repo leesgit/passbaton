@@ -13,6 +13,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
 import { migrateSchema } from '../src/db/migrate.js';
+import { ensureServerTables } from './helpers/server-schema.js';
 import { readOpsTaskId } from '../src/utils/run-origin.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -41,6 +42,7 @@ function card(taskId: string | undefined): string {
   fs.mkdirSync(home);
   const db = new Database(path.join(ws, '.claude', 'sessions.db'));
   migrateSchema(db);
+  ensureServerTables(db);
   db.prepare(`INSERT INTO sessions (project, last_work, timestamp, file_coverage, workspace_writes, modified_files)
     VALUES ('game', ?, ?, ?, '[]', '["src/a.ts"]')`)
     .run(OTHER, '2026-12-22 01:30:00', JSON.stringify({ source: 'turn_scoped', checkout: 'T261222-bbbbbb' }));
