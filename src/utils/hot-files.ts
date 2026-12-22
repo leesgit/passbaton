@@ -28,3 +28,8 @@ export function hotFileLabels(paths: readonly string[]): string[] {
     if (!grew) return labels;
   }
 }
+
+/** PreCompact 복구 카드의 Hot files 줄 — SessionStart 와 같은 이름 규칙(역슬래시 분리 · 겹침 구별). */
+export function hotFilesRecoveryLine(paths: readonly string[]): string {
+  return `**Hot files**: ${hotFileLabels(paths).join(', ')}`;
+}

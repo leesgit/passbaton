@@ -15,6 +15,7 @@ import { revalidateDirective } from '../utils/directive.js';
 import { migrateSchema } from '../db/migrate.js';
 import { readTailLines } from '../utils/compact-id.js';
 import { snapshotHandover } from '../utils/handover.js';
+import { hotFilesRecoveryLine } from '../utils/hot-files.js';
 
 interface CompactInput {
   cwd?: string;
@@ -269,7 +270,7 @@ async function main() {
            WHERE project = ? ORDER BY access_count DESC LIMIT 5`
         ).all(project) as Array<{ file_path: string; access_count: number }>;
         if (hot.length > 0) {
-          recoveryLines.push(`**Hot files**: ${hot.map(h => h.file_path.split('/').pop()).join(', ')}`);
+          recoveryLines.push(hotFilesRecoveryLine(hot.map(h => h.file_path)));
         }
       } catch { /* hot_paths may not exist */ }
 
