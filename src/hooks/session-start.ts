@@ -470,6 +470,16 @@ function newestRecentAt(db: Database.Database, project: string, thisOrigin: RunO
 /** DB 시각 비교용: ISO(`T`·`Z`·밀리초)와 `YYYY-MM-DD HH:MM:SS` 를 같은 꼴로 */
 const dbTimeKey = (t: string): string => t.replace('T', ' ').slice(0, 19);
 
+/** T261222-e786c1: State 시각 < 가장 새 적격 행 시각이면 `older than latest session (Nm)` — 같거나 늦으면·못 읽으면 null */
+function olderThanLatest(stateAt: string, latestAt: string): string | null {
+  const a = dbTimeKey(stateAt);
+  const b = dbTimeKey(latestAt);
+  if (!(a < b)) return null;
+  const ms = Date.parse(`${b.replace(' ', 'T')}Z`) - Date.parse(`${a.replace(' ', 'T')}Z`);
+  const mins = Number.isFinite(ms) ? Math.floor(ms / 60000) : null;
+  return `older than latest session (${mins === null ? '?' : mins < 1 ? '<1m' : `${mins}m`})`;
+}
+
 /**
  * L-76: selectState 가 고른 State 가 어느 체크아웃 행에서 왔나(rowCheckout 과 같은 값 규칙)
  * T261222-ca81e4 (L-74 하위): 체크아웃 칸 없는 행은 파일 루트(.ops-wt/<작업 ID>)로 보충 — Recent·files 와 같은 규칙(rowCheckoutWithRoots).
@@ -638,7 +648,11 @@ function loadContext(dbPath: string, project: string, source?: string, projectPa
         : source === 'compact' ? '📍 **Last recorded state** (DB · from the last Stop, not from this compaction)'
         : '📍 **State**';
       // 2.7.3 (PB165-200): 생성 출처를 맨 앞에 — 「assistant 가 그렇게 말했다」 가 검증 결과처럼 읽히지 않게
-      const tail = [readProject !== project ? `routed project ${readProject}` : null, picked.via, picked.meta].filter(Boolean).join(' · ');
+      // T261222-e786c1 (L-74 재발 · pbaudit V2): 증거 없는 턴은 State 를 덮지 않는다(session-end) — State 시각이 가장 새 적격 행보다
+      //   이르면 meta 끝에 꼬리표. 아래 경고 줄들과 달리 늘 붙는다(경고 줄이 빠지거나 예산에 잘려도 같은 줄에서 보이게). 같거나 늦으면 없음
+      const latestAt = picked.src !== 'none' && picked.at ? newestRecentAt(db, readProject, stateOrigin, picked.text) : null;
+      const olderTag = latestAt && picked.at ? olderThanLatest(picked.at, latestAt) : null;
+      const tail = [readProject !== project ? `routed project ${readProject}` : null, picked.via, picked.meta, olderTag].filter(Boolean).join(' · ');
       // L-74: 24 시간 넘게 낡았으면 글로 적는다 — 시각만 찍어 두면 읽는 쪽이 지금과 비교해야 한다
       const age = staleAge(picked.at, Date.now());
       const stale = age ? `\n⚠ **Stale** — this record is ${age}; it may be from an earlier, different block of work. Check the repo before acting on it.` : '';
@@ -650,7 +664,7 @@ function loadContext(dbPath: string, project: string, source?: string, projectPa
       const fromThisCheckout = picked.meta?.includes(' · this checkout (') ?? false;
       const otherNote = newer.other > 0 && !fromThisCheckout ? `\n⚠ **May be another task's record** — ${newer.other} newer session record(s) (newest ${newer.newest ? newer.newest.slice(0, 16) : '?'} DB time) did not become this State; Recent Sessions is newer than this. Check the repo before acting on it.` : '';
       // T261222-68bb92 (L-74 24h 미만 재발): 위 두 줄이 다 빠져도 State 시각 < 가장 새 Recent 시각이면 한 줄 — 같은 시각이면 없음
-      const newestRecent = !idleNote && !otherNote && picked.src !== 'none' && picked.at ? newestRecentAt(db, readProject, stateOrigin, picked.text) : null;
+      const newestRecent = !idleNote && !otherNote ? latestAt : null;
       const laterNote = newestRecent && picked.at && dbTimeKey(picked.at) < dbTimeKey(newestRecent)
         ? `\n⚠ **Newer sessions exist** — newest Recent record ${dbTimeKey(newestRecent).slice(0, 16)} (DB time) is later than this State; this State is from an earlier turn. See Recent Sessions for what ran since.`
         : '';
