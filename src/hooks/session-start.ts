@@ -853,6 +853,7 @@ function renderFileEvidence(row: {
     if (isHeadless() || readRunOrigin() === 'task') {
       led.omit('directives', isHeadless() ? 'headless-run' : 'task-run');
     } else try {
+      const nowMs = Date.now();
       const directives = (db.prepare(`
         SELECT directive, priority, context, created_at FROM user_directives
         WHERE project = ?
@@ -864,6 +865,10 @@ function renderFileEvidence(row: {
         // 앞쪽 행이 전부 무효여도 뒤의 유효 지시가 밀려나지 않게 넉넉히 읽고 거른 뒤 자른다.
         .map(d => ({ ...d, directive: revalidateDirective(d.directive, d.context) ?? '' }))
         .filter((d, i, all) => d.directive && all.findIndex(x => x.directive === d.directive) === i)
+        // T261222-b4f4c6 (pbaudit #25): 24 시간 넘게 다시 말하지 않은 high 는 강등한다 — 🔴 를 떼고, 예산 부족 때 강제로 넣지 않고,
+        //   새 지시들 뒤로 보낸다(안정 정렬 · 같은 무리 안 순서는 SQL 그대로). 끝난 한 번짜리 「…배포」 가 5/6 카드에 🔴 로 남았다.
+        .map(d => ({ ...d, age: staleAge(d.created_at, nowMs) }))
+        .sort((a, b) => Number(!!a.age) - Number(!!b.age))
         .slice(0, 5);
 
       if (directives.length > 0) {
@@ -872,25 +877,25 @@ function renderFileEvidence(row: {
         //   날짜 꼬리 모양은 그대로 두고 뒤에 덧붙인다. 「끝났다」 고 단정하지 않는다(db-age 계약).
         // T261222-18c8b0: 날짜만으로는 다른 작업(다른 세션·워크트리)에서 저장된 🔴 지시를 구별할 수 없었다 — 시:분과 출처 세션을 붙인다.
         //   출처는 그 턴 요청 글이 맞는 행만(directiveSource) · 못 찾으면 「unknown」 이라고 적는다.
-        const nowMs = Date.now();
-        const recorded = (d: { directive: string; created_at: string | null }) => {
-          const age = staleAge(d.created_at, nowMs);
+        const recorded = (d: { directive: string; priority: string; created_at: string | null; age: string | null }) => {
+          const age = d.age;
           const s = directiveSource(db, sessionCols, project, d.directive, d.created_at);
           const from = !s ? 'source session unknown'
             : `from session ${s.sessionId.slice(0, 8)}`
               + (s.origin === 'task' || s.origin === 'loop' ? ` [origin ${s.origin}]` : '')
               + (s.checkout !== undefined && s.checkout !== here ? ` [other checkout: ${checkoutLabel(s.checkout)}]` : '');
           return ` _(recorded ${d.created_at?.slice(0, 16) || '?'} (DB time) · ${from})_`
-            + (age ? ` ⚠ **${age}** — may be a finished one-off request; confirm it still applies before acting` : '');
+            + (age ? ` ⚠ **${age}** — may be a finished one-off request; confirm it still applies before acting` : '')
+            + (age && d.priority === 'high' ? ' · demoted from high (stale)' : '');
         };
         const directiveLines = ['## Directives'];
         for (const d of directives) {
-          const icon = d.priority === 'high' ? '🔴' : '📎';
+          const icon = d.priority === 'high' && !d.age ? '🔴' : '📎';
           directiveLines.push(`- ${icon} ${d.directive}${recorded(d)}`);
         }
         const cost = estimateTokens(directiveLines.join('\n'));
         // 지시사항은 예산 초과해도 high priority는 포함
-        const highOnly = directives.filter(d => d.priority === 'high');
+        const highOnly = directives.filter(d => d.priority === 'high' && !d.age);
         if (tokenBudget > cost) {
           lines.push(led.add('directives', directiveLines.join('\n'), `n:${directives.length}`), '');
           tokenBudget -= cost;

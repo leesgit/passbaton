@@ -500,7 +500,8 @@ describe.skipIf(!built)('UserPromptSubmit — 기계 턴에서는 지시문을 �
     db.close();
     const out = sessionStart(proj, ws);
     expect(out).toContain('## Directives');
-    expect(out).toContain('- 🔴 게임 코어에는 float 을 쓰지 말 것 _(recorded 2026-11-03 09:15 (DB time) · source session unknown)_');
+    // T261222-b4f4c6: 24 시간 넘은 high 는 🔴 를 떼고 강등된다(날짜는 그대로)
+    expect(out).toContain('- 📎 게임 코어에는 float 을 쓰지 말 것 _(recorded 2026-11-03 09:15 (DB time) · source session unknown)_');
     expect(out).toContain('- 📎 반드시 pnpm 으로 _(recorded 2026-12-20 18:40 (DB time) · source session unknown)_');
   });
 
@@ -516,7 +517,8 @@ describe.skipIf(!built)('UserPromptSubmit — 기계 턴에서는 지시문을 �
     ses.run('2026-12-21 10:05:00', '묶음 배포를 마쳤습니다 — 서버 확인까지', 'abcdef123456', '반드시 31게임 묶음을 배포할 것', 'task', JSON.stringify({ checkout: 'T261221-aaaaaa' }));
     ses.run('2026-12-21 11:02:00', '다른 요청을 처리했습니다 — 지시와 무관', 'zzzz99998888', '로그 화면 글자 크기 키워줘', null, null);
     db.close();
-    const lines = sessionStart(proj, ws).split('\n').filter(l => /^- 🔴 /.test(l));
+    // 고정 날짜라 시간이 지나면 강등(📎)된다 — 아이콘은 이 시험의 대상이 아니다
+    const lines = sessionStart(proj, ws).split('\n').filter(l => /^- (🔴|📎) /.test(l));
     expect(lines.find(l => l.includes('31게임'))).toContain('_(recorded 2026-12-21 10:00 (DB time) · from session abcdef12 [origin task] [other checkout: worktree T261221-aaaaaa])_');
     expect(lines.find(l => l.includes('직접 푸시'))).toContain('_(recorded 2026-12-21 11:00 (DB time) · source session unknown)_');
   });
@@ -534,8 +536,23 @@ describe.skipIf(!built)('UserPromptSubmit — 기계 턴에서는 지시문을 �
     const lines = out.split('\n').filter(l => /^- (🔴|📎) /.test(l));
     expect(lines.length).toBe(3);
     expect(lines[0]).toMatch(/^- 🔴 절대 main 에 직접 푸시하지 마 _\(recorded \d{4}-\d{2}-\d{2} \d{2}:\d{2} \(DB time\) · source session unknown\)_$/);
-    expect(lines[1]).toMatch(/^- 🔴 반드시 31게임 묶음을 배포할 것 _\(recorded \d{4}-\d{2}-\d{2} \d{2}:\d{2} \(DB time\) · source session unknown\)_ ⚠ \*\*10\.0 days old\*\* — may be a finished one-off request/);
+    // T261222-b4f4c6: 낡은 high 는 🔴 → 📎 강등 + 강등 표시
+    expect(lines[1]).toMatch(/^- 📎 반드시 31게임 묶음을 배포할 것 _\(recorded \d{4}-\d{2}-\d{2} \d{2}:\d{2} \(DB time\) · source session unknown\)_ ⚠ \*\*10\.0 days old\*\* — may be a finished one-off request; confirm it still applies before acting · demoted from high \(stale\)$/);
     expect(lines[2]).toMatch(/^- 📎 반드시 pnpm 으로 _\(recorded .*\)_ ⚠ \*\*5\.0 days old\*\*/);
+  });
+
+  it('T261222-b4f4c6: 낡은 high 는 새 normal 지시 뒤로 간다 · 🔴 없음', () => {
+    const { ws, proj, dbPath } = monorepo('game');
+    const db = new Database(dbPath);
+    const dir = db.prepare("INSERT INTO user_directives (project, directive, priority, context, created_at) VALUES ('game', ?, ?, ?, ?)");
+    const iso = (msAgo: number) => new Date(Date.now() - msAgo).toISOString().slice(0, 19).replace('T', ' ');
+    dir.run('반드시 31게임 묶음을 배포할 것', 'high', '반드시 31게임 묶음을 배포할 것', iso(10 * 86_400_000));
+    dir.run('반드시 pnpm 으로', 'normal', '반드시 pnpm 으로', iso(3_600_000));
+    db.close();
+    const lines = sessionStart(proj, ws).split('\n').filter(l => /^- (🔴|📎) /.test(l));
+    expect(lines.length).toBe(2);
+    expect(lines[0]).toMatch(/^- 📎 반드시 pnpm 으로 /);
+    expect(lines[1]).toMatch(/^- 📎 반드시 31게임 묶음을 배포할 것 .* · demoted from high \(stale\)$/);
   });
 });
 
