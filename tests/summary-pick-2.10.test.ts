@@ -91,6 +91,28 @@ describe('2.10 pickSummary — 마지막 단락을 현재 상태로 오인하지
   });
 });
 
+describe('T261222-ba2ab8 pickSummary — 진행 알림은 결과가 아니다', () => {
+  it('a reply that is only progress notices has no state', () => {
+    expect(pickSummary('잠깐 상황을 알려드리면, 지금 시험 파일을 고치는 중입니다.\n\n빌드 결과를 기다리고 있습니다.')).toBeNull();
+    expect(pickSummary("Quick update: still on the parser.\n\nI'm still running the full suite.")).toBeNull();
+  });
+
+  it('a progress notice is skipped and the later result sentence is picked', () => {
+    const text = '잠깐 상황을 알려드리면, 시험을 돌리는 중입니다.\n\n요약 고르기에서 진행 알림 문장을 거르도록 고쳤습니다.';
+    expect(pickSummary(text)).toMatchObject({ text: '요약 고르기에서 진행 알림 문장을 거르도록 고쳤습니다.', line: 3 });
+  });
+
+  it('a short first sentence is not joined with a progress notice', () => {
+    const p = pickSummary('P5-04 is done. Still working on P5-05 now.');
+    expect(p?.text ?? '').not.toMatch(/Still working/);
+  });
+
+  it('「중」 in the middle of a sentence is not a progress notice', () => {
+    const text = '작업 중 발견한 파서 버그를 고치고 시험을 추가했습니다.';
+    expect(pickSummary(text)).toMatchObject({ text });
+  });
+});
+
 describe('2.10 basisLabel', () => {
   it('reads the stored basis and refuses unknown shapes', () => {
     expect(basisLabel(JSON.stringify({ role: 'assistant', msg: 'last', kind: 'status', line: 3, turn: 't1' }))).toBe('status line L3 of the last reply');

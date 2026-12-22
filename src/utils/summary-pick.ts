@@ -10,7 +10,7 @@
  *   1. 구조화 마커 `<!--SESSION:{"done":"…"}-->`
  *   2. **명시적 상태 줄** — `현재 상태:`·`상태:`·`Status:` 다음, 차단 사유(`BLOCKED`·`차단:`)는 뒤에 붙인다.
  *      라벨은 원문 그대로 남긴다(무엇을 상태라고 썼는지 읽는 쪽이 본다).
- *   3. 첫 서술 문장(원문 순서) — 제목·인용(`>`)·질문·미래 계획·굵은 라벨만 있는 줄·표·코드는 건너뛴다.
+ *   3. 첫 서술 문장(원문 순서) — 제목·인용(`>`)·질문·미래 계획·진행 알림·굵은 라벨만 있는 줄·표·코드는 건너뛴다.
  *      문장 전체(첫 마침표가 아니라 문장 끝까지). 문장 머리가 완료 표현이면 kind = completion(표시만 · 우선순위 아님).
  *      문장 **한가운데의** 동사는 보지 않는다.
  *   없으면 null — 호출부가 「결과 요약 없음」(no-result)으로 적는다 = 상태 추출 불가. 제목으로 메우지 않는다.
@@ -65,6 +65,8 @@ const bullet = (l: string) => l.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, '').replace(
 /** 질문 · 미래 계획 · 제안 — 현재 상태가 아니다 */
 const QUESTION = /[?？]\s*$|(?:할까요|될까요|인가요|있나요|일까요)[.!]?\s*$/;
 const FUTURE = /^(?:I'll|I will|I'm going to|I am going to|I plan to|Let me|Next,|Next I|Then I|We will|We'll|다음은|다음으로|이제 |앞으로)|(?:하겠습니다|할게요|할 예정입니다|할 예정|하려고 합니다|해 보겠습니다|진행하겠습니다)[.!]?\s*$/i;
+/** 진행 알림 — 「잠깐 상황을 알려드리면」 머리 · 「~하는 중입니다」 끝. 아직 결과가 아니다(T261222-ba2ab8) */
+const PROGRESS = /^(?:잠깐 |잠시 |중간 )?(?:진행 )?상황을 (?:알려드리면|공유드리면|말씀드리면)|^(?:Quick (?:status )?update|Status update|Progress update|Still working|Working on|Currently (?:working|running|checking|looking|waiting)|I'm (?:still |currently |now )?(?:working|running|checking|looking|waiting|investigating)|I am (?:still |currently |now )?(?:working|running|checking|looking|waiting|investigating))\b|(?:중입니다|중이에요|중예요|중이다|진행 중|하는 중|(?:기다리|돌리|확인하|살펴보|찾아보|진행하)고 있습니다)[.!…]*\s*$/i;
 /** 문장 머리의 완료 표현(문장 한가운데의 동사는 잡지 않는다) */
 const COMPLETION_HEAD = /^(?:I've |I have |I |We've |We )?(?:successfully |also |just )?(?:completed|finished|implemented|fixed|created|added|updated|refactored|deployed|committed|merged)\b/i;
 const COMPLETION_KO = /(?:배포 완료|구현 완료|작업 완료|수정 완료|테스트 통과|빌드 성공)/;
@@ -122,10 +124,10 @@ export function pickSummary(content: string): SummaryPick | null {
     const ss = sentences(stripMarkdown(bullet(raw)));
     for (let k = 0; k < ss.length; k++) {
       let sent = ss[k];
-      if (QUESTION.test(sent) || FUTURE.test(sent)) continue;
+      if (QUESTION.test(sent) || FUTURE.test(sent) || PROGRESS.test(sent)) continue;
       // 짧은 첫 문장(「P5-04 is done.」)은 버리지 않고 같은 줄의 다음 서술 문장을 붙인다
       const next = ss[k + 1];
-      if (sent.length < 40 && next && !QUESTION.test(next) && !FUTURE.test(next)) sent = `${sent} ${next}`;
+      if (sent.length < 40 && next && !QUESTION.test(next) && !FUTURE.test(next) && !PROGRESS.test(next)) sent = `${sent} ${next}`;
       if (sent.length < 15) continue;
       return { text: clip(sent), kind: COMPLETION_HEAD.test(sent) || COMPLETION_KO.test(sent) ? 'completion' : 'sentence', line: i + 1 };
     }
