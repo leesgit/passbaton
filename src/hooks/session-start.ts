@@ -1065,7 +1065,9 @@ function loadContext(dbPath: string, project: string, source?: string, projectPa
     //   같은 readOpsTaskId). 기록은 그대로 · 노출만.
     // T261222-80fe73 (f66f4f5b · 974cf8 세션이 b6a886 State 를 받음): 헤드리스·task 신호가 없어도 작업 사본 cwd 면 같은 작업 기록만 —
     //   `.ops-wt/<작업 ID>` 이름은 ops-hub 만 만든다. 명시 loop(PASSBATON_ROLE=loop)는 기존 경로 그대로(874043 라벨).
-    const cwdTaskId = runOrigin !== 'loop' && !readTaskKey() && !readScope() && !readTaskRole()
+    // T261222-2f33bc (V2 FAIL 2/7 · e526fffc·a8405ba8): runOrigin 은 b6f902 로 .ops-wt cwd 만으로도 'loop' 라 이 조건이 늘 거짓이었다 —
+    //   80fe73 의 뜻대로 **명시** loop(환경변수 · cwd 를 주지 않은 readRunOrigin)만 기존 경로로 둔다.
+    const cwdTaskId = readRunOrigin(process.env) !== 'loop' && !readTaskKey() && !readScope() && !readTaskRole()
       ? readOpsTaskId({}, hookCwd || process.cwd()) : null;
     // T261222-be9249 (채점 #69 · 다른 작업 State 12/12): 본체 cwd 에서 환경변수 없이 도는 ops-hub 세션(ops.db 의 세션 ID 로만 판별 ·
     //   T261222-2cd2e0)은 Directives 만 빠지고 State·Recent 는 다른 작업 기록을 그대로 실었다 — 같은 작업 ID 로 한정한다.
