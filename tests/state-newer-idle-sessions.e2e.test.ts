@@ -29,6 +29,7 @@ afterEach(() => {
 
 const STATE = '공유 미리보기 이미지를 새로 만들어 붙였습니다.';
 const NOTE = 'newer sessions without file changes:';
+const OTHER = "May be another task's record";
 
 type Row = { work: string; ts: string; origin: string; idle: boolean };
 
@@ -87,5 +88,21 @@ describe.skipIf(!built)('T261222-f65633 State 뒤의 파일 변경 없는 세션
     const out = card([{ work: 'loop 가 같은 점검을 또 돌렸습니다(변경 없음).', ts: '2026-12-22 09:00:00', origin: 'loop', idle: true }]);
     expect(out).toContain(STATE);
     expect(out).not.toContain(NOTE);
+    expect(out).not.toContain(OTHER);
+  });
+
+  // T261222-e67f07 (L-74 재발): 표본 State=12-21 21:11 · Recent 첫 줄=12-22 인데 뒤 행이 파일을 고친 행이라 위 한 줄이 안 떴다
+  it('뒤에 파일을 고친 세션이 있는데 State 가 그대로면: 다른 작업 기록일 수 있다고 적는다', () => {
+    const out = card([{ work: '다른 작업이 설정 화면을 고쳤습니다.', ts: '2026-12-22 10:00:00', origin: 'unknown', idle: false }]);
+    expect(out).toContain(STATE);
+    expect(out).toContain(OTHER);
+    expect(out).toContain('newest 2026-12-22 10:00');
+    expect(out).not.toContain(NOTE);
+  });
+
+  it('뒤 행이 파일 변경 없는 것뿐이면 다른 작업 경고는 없다', () => {
+    const out = card([{ work: 'pbaudit #13 표본 6건을 검토했습니다.', ts: '2026-12-22 08:00:00', origin: 'unknown', idle: true }]);
+    expect(out).toContain(`${NOTE} 1`);
+    expect(out).not.toContain(OTHER);
   });
 });

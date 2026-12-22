@@ -320,30 +320,35 @@ function selectStateForCheckout(db: Database.Database, project: string, thisOrig
  * Stop 훅은 일한 턴만 State 를 덮으므로(selectState 의 worked 와 같은 기준) manager·pbaudit·qa 처럼 파일을 안 고치는
  * 세션이 연달아 돌면 State 가 Recent 첫 줄보다 오래된다 — 그 이유를 카드에 적기 위한 수.
  * Recent 와 같은 글 거름 · 현재 출처가 loop 가 아니면 loop 행은 뺀다(Recent 와 같은 규칙). 커버리지 없는 행은 일한 것으로 본다.
+ * T261222-e67f07 (L-74 재발): 파일 변경 없는 행으로 설명되지 않는 뒤 행(일한 행·커버리지 없는 행)의 수와 그중 가장 새 시각도 돌려준다 —
+ *   그런 행이 있는데 State 가 안 바뀌었으면 State 는 다른 작업(다른 체크아웃·MCP 기록 등)의 것일 수 있다.
  */
-function newerIdleSessionCount(db: Database.Database, project: string, thisOrigin: RunOrigin, at: string | null | undefined): number {
-  if (!at) return 0;
+function newerSessionCounts(db: Database.Database, project: string, thisOrigin: RunOrigin, at: string | null | undefined): { idle: number; other: number; newest: string | null } {
+  const none = { idle: 0, other: 0, newest: null };
+  if (!at) return none;
   const cols = new Set((db.prepare('PRAGMA table_info(sessions)').all() as Array<{ name: string }>).map(c => c.name));
-  if (!['file_coverage', 'workspace_writes', 'modified_files'].every(c => cols.has(c))) return 0;
+  if (!['file_coverage', 'workspace_writes', 'modified_files'].every(c => cols.has(c))) return none;
   const hideLoop = cols.has('run_origin') && thisOrigin !== 'loop';
   const rows = db.prepare(`
-    SELECT file_coverage, workspace_writes, modified_files FROM sessions
+    SELECT file_coverage, workspace_writes, modified_files, timestamp FROM sessions
     WHERE project = ? AND timestamp > ?
       ${hideLoop ? "AND COALESCE(run_origin, 'unknown') != 'loop'" : ''}
       AND last_work NOT IN ('Session ended', 'Session work completed', 'Session started', '')
       AND length(last_work) > 15
-  `).all(project, at) as Array<{ file_coverage: string | null; workspace_writes: string | null; modified_files: string | null }>;
+  `).all(project, at) as Array<{ file_coverage: string | null; workspace_writes: string | null; modified_files: string | null; timestamp: string | null }>;
   const parse = <T>(raw: string | null | undefined, fallback: T): T => {
     if (!raw) return fallback;
     try { return JSON.parse(raw) as T; } catch { return fallback; }
   };
-  return rows.filter(r => {
+  const idle = rows.filter(r => {
     if (!r.file_coverage) return false;
     const ws = parse<Array<{ written?: string[]; committed?: string[] }>>(r.workspace_writes, []);
     if (ws.some(w => (w.written?.length ?? 0) > 0 || (w.committed?.length ?? 0) > 0)) return false;
     const cov = parse<{ source?: string } | null>(r.file_coverage, null);
     return !(cov?.source === 'turn_scoped' && parse<string[]>(r.modified_files, []).length > 0);
   }).length;
+  const newest = rows.reduce<string | null>((m, r) => (r.timestamp && (m === null || r.timestamp > m) ? r.timestamp : m), null);
+  return { idle, other: rows.length - idle, newest };
 }
 
 /** L-76: selectState 가 고른 State 가 어느 체크아웃 행에서 왔나(rowCheckout 과 같은 값 규칙) */
@@ -498,9 +503,13 @@ function loadContext(dbPath: string, project: string, source?: string, projectPa
       const age = staleAge(picked.at, Date.now());
       const stale = age ? `\n⚠ **Stale** — this record is ${age}; it may be from an earlier, different block of work. Check the repo before acting on it.` : '';
       // T261222-f65633: 파일을 안 고친 뒤 세션은 State 를 덮지 않는다 — 24 시간 안쪽이라도 State 가 Recent 첫 줄보다 오래된 이유를 적는다
-      const idle = picked.src === 'none' ? 0 : newerIdleSessionCount(db, readProject, stateOrigin, picked.at);
-      const idleNote = idle > 0 ? `\n⚠ newer sessions without file changes: ${idle} — they ran after this record and did not overwrite it; see Recent Sessions for what ran since.` : '';
-      const stateBlock = `${stateLabel}: ${picked.text}${tail ? ` _(${tail})_` : ''}${stale}${idleNote}` + (picked.blockers ? `\n🚧 **Blocker**: ${picked.blockers}` : '');
+      const newer = picked.src === 'none' ? { idle: 0, other: 0, newest: null } : newerSessionCounts(db, readProject, stateOrigin, picked.at);
+      const idleNote = newer.idle > 0 ? `\n⚠ newer sessions without file changes: ${newer.idle} — they ran after this record and did not overwrite it; see Recent Sessions for what ran since.` : '';
+      // T261222-e67f07 (L-74 재발): 파일 변경 없는 행으로 설명되지 않는 더 새 기록이 있으면 State 는 다른 작업의 것일 수 있다
+      //   같은 체크아웃 행에서 고른 State(L-76)는 그 체크아웃의 기록이 맞으니 뺀다
+      const fromThisCheckout = picked.meta?.includes(' · this checkout (') ?? false;
+      const otherNote = newer.other > 0 && !fromThisCheckout ? `\n⚠ **May be another task's record** — ${newer.other} newer session record(s) (newest ${newer.newest ? newer.newest.slice(0, 16) : '?'} DB time) did not become this State; Recent Sessions is newer than this. Check the repo before acting on it.` : '';
+      const stateBlock = `${stateLabel}: ${picked.text}${tail ? ` _(${tail})_` : ''}${stale}${idleNote}${otherNote}` + (picked.blockers ? `\n🚧 **Blocker**: ${picked.blockers}` : '');
       const cost = estimateTokens(stateBlock);
       if (tokenBudget > cost) {
         lines.push(led.add('state', stateBlock, picked.src));
