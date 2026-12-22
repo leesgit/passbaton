@@ -465,7 +465,8 @@ function selectStateForCheckout(db: Database.Database, project: string, thisOrig
     // T261222-c352fc (L-74 재발): loop 의 selectState 는 active_context 를 바로 돌려준다 — 본체에서 **명시적으로** 적힌
     //   최신 적격 행(loop 행 포함)이 있으면 그것을 먼저 쓴다. 없으면 아래 기존 경로(워크트리 출처 처리)로.
     const own = rows.filter(r => rowCheckoutWithRoots(r.file_coverage, r.workspace_writes) === null).find(worked);
-    if (own) return autoTagged(pick(own, `this checkout (${checkoutLabel(null)}) · written by an earlier run, not this run's own last state`));
+    // T261222-abe0d7: selectState 의 loop 경로와 같이 「다른 작업일 수 있음」 을 시각 바로 뒤에 밝힌다(이 경로만 빠져 있었다).
+    if (own) return autoTagged(pick(own, `loop run · may belong to a different task · this checkout (${checkoutLabel(null)}) · written by an earlier run, not this run's own last state`));
   }
 
   if (here === null) {

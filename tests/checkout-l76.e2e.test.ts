@@ -174,6 +174,14 @@ describe.skipIf(!built)('L-76 State·Recent 체크아웃 소속', () => {
     expect(s).toContain('⚠ not from this checkout (main checkout) — written in worktree T1');
   });
 
+  it('T261222-abe0d7: 명시 loop · 본체 cwd 의 본체 행 State → 시각 뒤 「loop run · may belong to a different task」 · 출처', () => {
+    const { ws, proj, home, dbPath } = workspace();
+    seed(dbPath, [{ work: MAIN, at: '2026-12-22 03:00:00', checkout: null }], MAIN);
+    const s = stateLine(startLoop(ws, home, proj));
+    expect(s).toContain(MAIN);
+    expect(s).toContain("recorded 2026-12-22 03:00 (DB time) · loop run · may belong to a different task · this checkout (main checkout) · written by an earlier run, not this run's own last state");
+  });
+
   it('④ 본체 cwd + 최신이 체크아웃 모름(옛 행): 그대로 둔다', () => {
     const { ws, proj, home, dbPath } = workspace();
     const old = '체크아웃 칸 없는 옛 행 — 빌드 스크립트를 정리했습니다';
