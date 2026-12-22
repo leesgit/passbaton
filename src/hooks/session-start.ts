@@ -17,7 +17,7 @@ import { InjectLedger, sha12 } from '../utils/inject-ledger.js';
 import { traceResumeEvent } from '../utils/resume-event.js';
 import { readTailLines, matchCompaction } from '../utils/compact-id.js';
 import { handoverBeforeBoundary } from '../utils/handover.js';
-import { readRunOrigin, isHeadless, type RunOrigin } from '../utils/run-origin.js';
+import { readRunOrigin, readTaskKey, isHeadless, type RunOrigin } from '../utils/run-origin.js';
 import { viaWithBasis } from '../utils/summary-source.js';
 import { readRoutingDeclaration, releaseCommand, routedBlock, currentRoute, routeClearedBlock, isWorkspaceRootCwd, routeRowId, recordAttribution } from '../utils/routing.js';
 import { staleAge } from '../utils/db-age.js';
@@ -137,7 +137,8 @@ const CARD_CHARS = clampCardChars(process.env.PASSBATON_CARD_CHARS, 3200);
 // src: 2.8 (PB170-100 N3) 주입 원장의 원천 식별 — active_context · sessions:<id> · none (출력에는 쓰지 않는다)
 // at: L-74 — 고른 기록의 DB 시각(낡음 경고용 · 출력 글은 meta 가 따로 낸다)
 // T261222-79e07a: own = 이 실행(같은 세션 ID)이 앞서 적은 기록 — 「다른 실행의 기록」 라벨을 달지 않는다
-type PickedState = { text: string; blockers: string | null; meta: string | null; via: string | null; src?: string; at?: string | null; own?: boolean };
+// T261222-83e2af: keyed = 같은 작업 키(PASSBATON_TASK_KEY)로 적힌 기록
+type PickedState = { text: string; blockers: string | null; meta: string | null; via: string | null; src?: string; at?: string | null; own?: boolean; keyed?: boolean };
 function selectState(db: Database.Database, project: string, thisOrigin: RunOrigin): PickedState | null {
   const activeCols = new Set((db.prepare('PRAGMA table_info(active_context)').all() as Array<{ name: string }>).map(c => c.name));
   const active = db.prepare(`SELECT current_state, blockers, updated_at${activeCols.has('state_source') ? ', state_source' : ''}${activeCols.has('state_basis') ? ', state_basis' : ''} FROM active_context WHERE project = ?`).get(project) as
@@ -211,6 +212,17 @@ function rowCheckout(fileCoverage: string | null | undefined): string | null | u
     return typeof c === 'string' ? c : c === null ? null : undefined;
   } catch {
     return undefined;
+  }
+}
+/** T261222-83e2af: 행의 작업 키 — file_coverage.taskKey(Stop 훅이 PASSBATON_TASK_KEY 로 적는다). 없음·못 읽음 = null */
+function rowTaskKey(fileCoverage: string | null | undefined): string | null {
+  if (!fileCoverage) return null;
+  try {
+    const cov: unknown = JSON.parse(fileCoverage);
+    if (!cov || typeof cov !== 'object' || !('taskKey' in cov)) return null;
+    return typeof cov.taskKey === 'string' ? cov.taskKey : null;
+  } catch {
+    return null;
   }
 }
 const checkoutLabel = (c: string | null | undefined) => (c === undefined ? 'checkout unknown' : c === null ? 'main checkout' : `worktree ${c}`);
@@ -410,6 +422,49 @@ function selectStateForCheckout(db: Database.Database, project: string, thisOrig
   // T261222-d67d10: 자동 실행 워크트리에 이 작업 사본의 기록이 없으면 **다른 워크트리(작업 사본)** 기록으로 채우지 않는다
   //   본체·체크아웃 모름 행은 다른 작업이라고 단정할 수 없으니 기존 꼬리표 그대로
   return automated && typeof from === 'string' ? excluded(`no record from this checkout (${checkoutLabel(here)}); latest was from ${checkoutLabel(from)}${isTaskCheckout(from) ? ' (other task)' : ''}`) : tagged(base, from);
+}
+
+/**
+ * T261222-83e2af (L-74 자동 실행 변형): 작업 키(PASSBATON_TASK_KEY)가 있으면 State 는 **같은 키로 적힌 행**에서만 고른다 —
+ *   출처(loop·task·헤드리스)·체크아웃과 상관없이(명시 키가 추정보다 앞선다). active_context 에는 키 칸이 없으므로 쓰지 않는다.
+ *   같은 키 행이 없으면 'none (other task)' — 다른 키·키 없는 기록(다른 역할의 결론 등)으로 채우지 않는다. 행은 그대로 · 노출만.
+ *   키가 없으면 이 함수는 불리지 않는다(기존 동작).
+ */
+function selectStateForTaskKey(db: Database.Database, project: string, key: string): PickedState {
+  const other: PickedState = { text: 'none (other task)', blockers: null, via: null, src: 'none',
+    meta: `no record with this task key (${key}) — records of other task keys are excluded from this card; this task's prompt is the source of truth` };
+  const cols = new Set((db.prepare('PRAGMA table_info(sessions)').all() as Array<{ name: string }>).map(c => c.name));
+  if (!cols.has('file_coverage')) return other;
+  const hasEvidence = ['workspace_writes', 'modified_files'].every(c => cols.has(c));
+  const hasSource = cols.has('summary_source');
+  const hasBasis = cols.has('summary_basis');
+  const rows = db.prepare(`
+    SELECT id, last_work, issues, timestamp, file_coverage${hasEvidence ? ', workspace_writes, modified_files' : ''}${hasSource ? ', summary_source' : ''}${hasBasis ? ', summary_basis' : ''} FROM sessions
+    WHERE project = ?
+      AND file_coverage LIKE '%"taskKey"%'
+      AND last_work NOT IN ('Session ended', 'Session work completed', 'Session started', '')
+      AND length(last_work) > 15
+    ORDER BY timestamp DESC, id DESC LIMIT 200
+  `).all(project) as Array<{ id: number; last_work: string; issues: string | null; timestamp: string | null; file_coverage: string | null;
+    workspace_writes?: string | null; modified_files?: string | null; summary_source?: string | null; summary_basis?: string | null }>;
+  const parse = <T>(raw: string | null | undefined, fallback: T): T => {
+    if (!raw) return fallback;
+    try { return JSON.parse(raw) as T; } catch { return fallback; }
+  };
+  // selectStateForCheckout 의 worked 와 같은 기준(이번 턴에 일한 증거) — 없으면 같은 키의 최신 행
+  const worked = (r: typeof rows[number]) => {
+    const ws = parse<Array<{ written?: string[]; committed?: string[] }>>(r.workspace_writes, []);
+    if (ws.some(w => (w.written?.length ?? 0) > 0 || (w.committed?.length ?? 0) > 0)) return true;
+    const cov = parse<{ source?: string } | null>(r.file_coverage, null);
+    return cov?.source === 'turn_scoped' && parse<string[]>(r.modified_files, []).length > 0;
+  };
+  const mine = rows.filter(r => rowTaskKey(r.file_coverage) === key);
+  const row = mine.find(worked) ?? mine[0];
+  if (!row) return other;
+  const blockers = row.issues && row.issues.trim() !== '' && parse<unknown>(row.issues, undefined) === undefined ? row.issues : null;
+  const when = row.timestamp ? `recorded ${row.timestamp.slice(0, 16)} (DB time)` : 'recorded ?';
+  return { text: row.last_work, blockers, meta: `${when} · same task key (${key}) · written earlier by this task`,
+    via: viaWithBasis(row.summary_source, row.summary_basis), src: `sessions:${row.id}`, at: row.timestamp, keyed: true };
 }
 
 /**
@@ -655,14 +710,18 @@ function loadContext(dbPath: string, project: string, source?: string, projectPa
     const stateOrigin = readRunOrigin();
     // T261222-79e07a: 본체 cwd 자동 작업은 같은 세션 ID(같은 ops-hub 작업의 재개) 기록을 이 작업의 State 로
     // T261222-ceb3a1: loop 는 고른 기록이 다른 작업 사본·다른 자동 작업 것이면 꼬리표
-    const picked = loopRunTagged(db, readProject, stateOrigin, here,
+    // T261222-83e2af: 작업 키(PASSBATON_TASK_KEY)가 있으면 같은 키 기록만 · 없으면 기존 그대로
+    const stateKey = readTaskKey();
+    const picked = stateKey ? selectStateForTaskKey(db, readProject, stateKey) : loopRunTagged(db, readProject, stateOrigin, here,
       selectStateForCheckout(db, readProject, stateOrigin, here, sessionId ?? null));
     if (picked) {
       // 카드가 있으면 State 는 「마지막으로 기록된 것」일 뿐이다 — 정본은 카드 쪽이다.
       // 컴팩션 직후라도 이 값은 마지막 Stop 이 적은 것이지 컴팩션이 만든 것이 아니다(2.6.1).
       // L-76 확장: 헤드리스(자동) 실행은 워크트리·본체 어디서든 이 값이 **다른 실행의 기록**이다 — 정본은 작업 프롬프트
       // ops-next (T261222-2d4fe2): PASSBATON_ROLE=task(서로 독립된 자동 작업)면 다른 작업의 기록이라고 가장 먼저 적는다
-      const stateLabel = picked.own ? '📍 **Earlier state of this run** (same session ID — written before this resume; this task\'s prompt is the source of truth)'
+      const stateLabel = picked.keyed ? '📍 **Earlier state of this task** (same task key — written by an earlier run of this task; this task\'s prompt is the source of truth)'
+        : stateKey ? '📍 **State of this task**'
+        : picked.own ? '📍 **Earlier state of this run** (same session ID — written before this resume; this task\'s prompt is the source of truth)'
         : stateOrigin === 'task' ? '📍 **Last state of another task (not this one)** (independent automated task — this task\'s prompt is the source of truth)'
         : isHeadless() ? '📍 **Record from another run** (headless/automated session — not this run\'s state; this run\'s task prompt is the source of truth)'
         : card?.anyRead ? '📍 **Last recorded state** (DB · may be stale — the resume card above wins)'
@@ -671,14 +730,15 @@ function loadContext(dbPath: string, project: string, source?: string, projectPa
       // 2.7.3 (PB165-200): 생성 출처를 맨 앞에 — 「assistant 가 그렇게 말했다」 가 검증 결과처럼 읽히지 않게
       // T261222-e786c1 (L-74 재발 · pbaudit V2): 증거 없는 턴은 State 를 덮지 않는다(session-end) — State 시각이 가장 새 적격 행보다
       //   이르면 meta 끝에 꼬리표. 아래 경고 줄들과 달리 늘 붙는다(경고 줄이 빠지거나 예산에 잘려도 같은 줄에서 보이게). 같거나 늦으면 없음
-      const latestAt = picked.src !== 'none' && picked.at ? newestRecentAt(db, readProject, stateOrigin, picked.text) : null;
+      // T261222-83e2af: 같은 키 State 는 다른 키 행이 더 새도 이 작업의 기록이 맞다 — 낡음 비교·「다른 작업」 경고를 하지 않는다
+      const latestAt = picked.src !== 'none' && !picked.keyed && picked.at ? newestRecentAt(db, readProject, stateOrigin, picked.text) : null;
       const olderTag = latestAt && picked.at ? olderThanLatest(picked.at, latestAt) : null;
       const tail = [readProject !== project ? `routed project ${readProject}` : null, picked.via, picked.meta, olderTag].filter(Boolean).join(' · ');
       // L-74: 24 시간 넘게 낡았으면 글로 적는다 — 시각만 찍어 두면 읽는 쪽이 지금과 비교해야 한다
       const age = staleAge(picked.at, Date.now());
       const stale = age ? `\n⚠ **Stale** — this record is ${age}; it may be from an earlier, different block of work. Check the repo before acting on it.` : '';
       // T261222-f65633: 파일을 안 고친 뒤 세션은 State 를 덮지 않는다 — 24 시간 안쪽이라도 State 가 Recent 첫 줄보다 오래된 이유를 적는다
-      const newer = picked.src === 'none' ? { idle: 0, other: 0, newest: null } : newerSessionCounts(db, readProject, stateOrigin, picked.at);
+      const newer = picked.src === 'none' || picked.keyed ? { idle: 0, other: 0, newest: null } : newerSessionCounts(db, readProject, stateOrigin, picked.at);
       const idleNote = newer.idle > 0 ? `\n⚠ newer sessions without file changes: ${newer.idle} — they ran after this record and did not overwrite it; see Recent Sessions for what ran since.` : '';
       // T261222-e67f07 (L-74 재발): 파일 변경 없는 행으로 설명되지 않는 더 새 기록이 있으면 State 는 다른 작업의 것일 수 있다
       //   같은 체크아웃 행에서 고른 State(L-76)는 그 체크아웃의 기록이 맞으니 뺀다
@@ -850,6 +910,8 @@ function renderFileEvidence(row: {
     const markUnknown = thisOrigin !== 'loop';
     // L-76: 워크트리 cwd 면 넉넉히 읽어 같은 체크아웃 행을 앞으로(시간 순 유지) · 다른 체크아웃 행엔 꼬리표. 본체 cwd 는 그대로 LIMIT 3.
     const byCheckout = here !== null && hasEvidence;
+    // T261222-83e2af: 작업 키가 있으면 같은 키 행을 앞으로(시간 순 유지) · 다른 키·키 없는 행엔 [other task] 꼬리표 — State 와 같은 규칙
+    const keyScoped = stateKey !== null && hasEvidence;
     const recentRows = db.prepare(`
       SELECT id, last_work, next_tasks, issues, timestamp${extraCols}${hasOrigin ? ', run_origin' : ''}${hasSummarySource ? ', summary_source' : ''}${hasSummaryBasis ? ', summary_basis' : ''} FROM sessions
       WHERE project = ?
@@ -859,17 +921,21 @@ function renderFileEvidence(row: {
         AND last_work != 'Session started'
         AND last_work != ''
         AND length(last_work) > 15
-      ORDER BY timestamp DESC LIMIT ${byCheckout ? 50 : 3}
+      ORDER BY timestamp DESC LIMIT ${byCheckout || keyScoped ? 50 : 3}
     `).all(readProject) as Array<{
       id: number; last_work: string; next_tasks: string; issues: string; timestamp: string;
       user_intent?: string | null; modified_files?: string | null;
       workspace_writes?: string | null; file_coverage?: string | null;
       run_origin?: string | null; summary_source?: string | null; summary_basis?: string | null;
     }>;
-    const recentSessions = byCheckout
+    const checkoutOrdered = byCheckout
       ? [...recentRows.filter(r => rowCheckoutWithRoots(r.file_coverage, r.workspace_writes) === here),
-        ...recentRows.filter(r => rowCheckoutWithRoots(r.file_coverage, r.workspace_writes) !== here)].slice(0, 3)
+        ...recentRows.filter(r => rowCheckoutWithRoots(r.file_coverage, r.workspace_writes) !== here)]
       : recentRows;
+    const sameKey = (r: { file_coverage?: string | null }) => rowTaskKey(r.file_coverage) === stateKey;
+    const recentSessions = (keyScoped
+      ? [...checkoutOrdered.filter(sameKey), ...checkoutOrdered.filter(r => !sameKey(r))]
+      : checkoutOrdered).slice(0, 3);
 
     // 2.7.3 (PB154-C): loop 최소 카드면 Recent Sessions 를 싣지 않는다(행은 그대로 · 노출만)
     if (recentSessions.length > 0 && tokenBudget > 100 && !card?.minimal) {
@@ -879,7 +945,7 @@ function renderFileEvidence(row: {
       // ops-next (T261222-2d4fe2): task 출처면 머리 아래 같은 표시 — 이 목록은 다른 작업들의 기록이다
       // ops-next (T261222-225b9d): task 가 아닌 헤드리스(자동) 실행도 State 머리(「Record from another run」)와 같은 뜻을 여기 적는다 —
       //   표시가 State 에만 있으면 아래 목록 첫 줄이 이번 실행의 마지막 상태처럼 읽힌다. loop 는 기존 그대로(자기 기록을 이어 쓴다).
-      const recentNotes = [thisOrigin === 'task' ? 'records of other tasks (not this one)'
+      const recentNotes = [keyScoped ? `same task key first; others tagged [other task]` : null, thisOrigin === 'task' ? 'records of other tasks (not this one)'
         : thisOrigin !== 'loop' && isHeadless() ? 'records of other runs (headless/automated session — not this run)' : null,
         readProject !== project ? `routed project ${readProject}` : null, recentAge ? `⚠ newest record is ${recentAge}` : null].filter(Boolean);
       const sessionLines: string[] = ['## Recent Sessions', ...(recentNotes.length ? [`  _(${recentNotes.join(' · ')})_`] : [])];
@@ -896,7 +962,9 @@ function renderFileEvidence(row: {
           // T261222-03b10b: 다른 .ops-wt 작업 사본(작업 ID 이름)이면 다른 작업이라고 덧붙인다
           + (otherCheckout ? ` [other checkout: ${checkoutLabel(rowCo)}${isTaskCheckout(rowCo) ? ' · other task' : ''}]` : '')
           // T261222-e30ed3: 요청 첫 줄이 `역할: <role>` 인 행(자동 작업 프롬프트)은 역할을 적는다 — 같은 체크아웃이라도 다른 역할의 작업일 수 있다
-          + (role ? ` [automated task · role ${role}]` : '');
+          + (role ? ` [automated task · role ${role}]` : '')
+          // T261222-83e2af: 작업 키가 다르거나 없는 행 — 이번 작업의 기록이 아니다
+          + (keyScoped && !sameKey(session) ? ' [other task]' : '');
         // 2.7.3 (PB165-200): 그 행의 생성 출처 — 칸이 없는 옛 DB·NULL 은 via unknown
         sessionLines.push(`- [${session.timestamp?.slice(0, 10) || '?'}]${tag} ${work} _(${viaWithBasis(session.summary_source, session.summary_basis)})_`);
 

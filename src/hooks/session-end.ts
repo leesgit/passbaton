@@ -22,7 +22,7 @@ import { readRoutingDeclaration, recordAttribution, isWorkspaceRootCwd } from '.
 import { ensureSessionsDb } from '../db/bootstrap.js';
 import { filterTrackedPaths, partitionTrackedPaths, displayName } from '../utils/paths.js';
 import { migrateSchema } from '../db/migrate.js';
-import { readRunOrigin } from '../utils/run-origin.js';
+import { readRunOrigin, readTaskKey } from '../utils/run-origin.js';
 import { writeActiveContext } from '../utils/active-context.js';
 import { acquireStopLock } from '../utils/stop-lock.js';
 import type { SummarySource } from '../utils/summary-source.js';
@@ -898,12 +898,16 @@ async function main() {
       };
       /** L-76: 이 Stop 이 난 체크아웃 — git 워크트리면 그 폴더 이름, 본체(또는 git 밖)면 null. 칸이 없는 옛 행 = 모름 */
       checkout?: string | null;
+      /** T261222-83e2af: 실행기가 넘긴 작업 키(PASSBATON_TASK_KEY) — 미설정이면 칸을 두지 않는다(기존 행과 같은 모양) */
+      taskKey?: string;
     } = {
       source: 'none',
       observedVia: 'edit_write_hook',
       unobserved: 'shell-driven edits (Bash/PowerShell) and generated output are not observed',
       checkout: checkoutId(cwd),
     };
+    const taskKey = readTaskKey();
+    if (taskKey) coverage.taskKey = taskKey;
 
 
 

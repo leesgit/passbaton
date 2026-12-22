@@ -51,6 +51,19 @@ export function isHeadless(env: NodeJS.ProcessEnv = process.env): boolean {
   return typeof v === 'string' && v.trim().startsWith('sdk-');
 }
 
+/**
+ * T261222-83e2af (L-74 자동 실행 변형): 실행기가 넘기는 **작업 키**(선택 · 예: ops-hub 작업 ID·역할).
+ * 설정되면 Stop 훅이 sessions.file_coverage.taskKey 에 적고(스키마 변경 없음), SessionStart 는 State·Recent 를
+ * 같은 키의 기록으로 한정한다 — 다른 키(다른 역할·다른 작업)의 결론을 이번 실행의 「마지막 상태」 로 싣지 않게.
+ * 미설정·빈 값·꼴이 틀린 값 = null(기존 동작). 앞뒤 공백만 허용 · 대소문자 엄격 · 1~120 자 · 공백·제어문자 없음.
+ */
+export const TASK_KEY_ENV = 'PASSBATON_TASK_KEY';
+
+export function readTaskKey(env: NodeJS.ProcessEnv = process.env): string | null {
+  const v = env[TASK_KEY_ENV]?.trim();
+  return v && /^[^\s\x00-\x1f\x7f]{1,120}$/.test(v) ? v : null;
+}
+
 /** DB 칸 값을 출처로. NULL·모르는 값 = unknown. */
 export function originOf(raw: unknown): RunOrigin {
   return raw === 'loop' ? 'loop' : raw === 'task' ? 'task' : 'unknown';
