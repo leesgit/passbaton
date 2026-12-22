@@ -332,6 +332,65 @@ describe.skipIf(!built)('T261222-03b10b 다른 작업 사본 행 표시', () => 
     expect(r[2]).toContain(`[other checkout: worktree ${OTHER} · other task]`);
   });
 
+  // T261222-a042e1 (#65 manager 6/6): 같은 요청·같은 날짜·정규화 앞 30 자가 같으면 연속이 아니어도 1 줄 + 「(같은 요약 N회)」
+  const SAME_HEAD = '백로그에 이미 같은 작업이 있어서 새로 추가하지 않았고 코드도 고치지 않았습니다';
+  const INTENT_A = '# 역할: manager\n작업 ID: T261222-cccccc\n제목: 백로그 점검';
+  const INTENT_B = '# 역할: manager\n작업 ID: T261222-dddddd\n제목: 다른 점검';
+  const seedIntent = (dbPath: string, rows: Array<{ work: string; at: string; intent: string }>) => {
+    const db = new Database(dbPath);
+    migrateSchema(db);
+    const ins = db.prepare(`INSERT INTO sessions (project, last_work, timestamp, run_origin, user_intent, file_coverage, workspace_writes, modified_files)
+      VALUES ('game', ?, ?, 'unknown', ?, ?, '[]', '["src/a.ts"]')`);
+    for (const r of rows) ins.run(r.work, r.at, r.intent, cov(OTHER));
+    db.prepare("INSERT INTO active_context (project, current_state, updated_at) VALUES ('game', ?, '2026-12-22 03:00:00')").run('State 전용 문구 — 지도 범례 색을 바꿨습니다');
+    db.close();
+  };
+
+  it('작업 사본 cwd: 같은 요청·같은 날·앞 30 자 같으면 접어 「(같은 요약 N회)」 · 요청이 다르면 접지 않는다', () => {
+    const { ws, wt, home, dbPath } = workspace(ME);
+    const MID = '알림 묶음 전송 간격을 5분으로 바꿨습니다';
+    seedIntent(dbPath, [
+      { work: `${SAME_HEAD} (근거 #12)`, at: '2026-12-22 03:00:00', intent: INTENT_A },
+      { work: MID, at: '2026-12-22 02:30:00', intent: INTENT_A },
+      { work: `${SAME_HEAD} — 근거는 백로그 #12 항목이며 다시 볼 필요 없음`, at: '2026-12-22 02:00:00', intent: INTENT_A },
+      { work: `${SAME_HEAD} — 다른 점검에서 본 결과`, at: '2026-12-22 01:30:00', intent: INTENT_B },
+    ]);
+    const r = recentLines(startLoop(ws, home, wt));
+    expect(r).toHaveLength(3);
+    expect(r[0]).toContain(`${SAME_HEAD} (근거 #12)`);
+    expect(r[0]).toContain('(같은 요약 2회)');
+    expect(r[1]).toContain(MID);
+    expect(r[1]).not.toContain('같은 요약');
+    expect(r[2]).toContain('2026-12-22 01:30');
+    expect(r[2]).not.toContain('같은 요약');
+    expect(r.join('\n')).not.toContain('다시 볼 필요 없음');
+  });
+
+  it('작업 사본 cwd: 같은 요청·앞 30 자가 같아도 날짜가 다르거나 앞 30 자가 다르면 접지 않는다', () => {
+    const { ws, wt, home, dbPath } = workspace(ME);
+    const MID = '알림 묶음 전송 간격을 5분으로 바꿨습니다';
+    const DIFF30 = '지도 타일 서버 주소를 새 주소로 옮기고 캐시 만료 시간도 줄였습니다';
+    seedIntent(dbPath, [
+      { work: `${SAME_HEAD} (근거 #12)`, at: '2026-12-22 03:00:00', intent: INTENT_A },
+      { work: MID, at: '2026-12-22 02:30:00', intent: INTENT_A },
+      { work: `${SAME_HEAD} — 어제 확인`, at: '2026-12-21 23:00:00', intent: INTENT_A },
+    ]);
+    const r = recentLines(startLoop(ws, home, wt));
+    expect(r).toHaveLength(3);
+    expect(r.join('\n')).not.toContain('같은 요약');
+    expect(r[2]).toContain('2026-12-21 23:00');
+
+    const w2 = workspace('T261222-eeeeee');
+    seedIntent(w2.dbPath, [
+      { work: DIFF30, at: '2026-12-22 03:00:00', intent: INTENT_A },
+      { work: MID, at: '2026-12-22 02:30:00', intent: INTENT_A },
+      { work: `${SAME_HEAD} (근거 #12)`, at: '2026-12-22 02:00:00', intent: INTENT_A },
+    ]);
+    const r2 = recentLines(startLoop(w2.ws, w2.home, w2.wt));
+    expect(r2).toHaveLength(3);
+    expect(r2.join('\n')).not.toContain('같은 요약');
+  });
+
   it('작업 ID 꼴이 아닌 워크트리 이름은 other task 라고 하지 않는다', () => {
     const { ws, wt, home, dbPath } = workspace(ME);
     seed(dbPath, [{ work: OTHER_WORK, at: '2026-12-22 02:00:00', checkout: 'feature-x' }], OTHER_WORK);

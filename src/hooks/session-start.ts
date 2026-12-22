@@ -1459,15 +1459,23 @@ function renderFileEvidence(row: {
       : checkoutOrdered;
     // T261222-ddcefe: 바로 앞 행과 같은 뜻(similarWork)인 행은 그 연속의 첫 행에 묶는다 — 첫 행만 줄로 내고 끝에 「… (×N)」.
     //   행은 그대로(노출만) · 연속된 것만(사이에 다른 결론이 끼면 따로 센다).
-    const recentGroups: Array<{ head: (typeof recentOrdered)[number]; n: number }> = [];
+    // T261222-a042e1 (#65 manager 6/6): 같은 요청(user_intent 가 같고 비지 않음)·같은 날짜(DB 시각 앞 10 자)·정규화 앞 30 자가 같은 행은
+    //   연속이 아니어도 그 첫(가장 새) 행에 묶어 「(같은 요약 N회)」 로 접는다 — 셋 중 하나라도 다르면 접지 않는다. 행은 그대로(노출만) · foldSame 일 때만.
+    const repeatKey = (r: { last_work: string; timestamp: string; user_intent?: string | null }): string | null =>
+      r.user_intent && r.timestamp ? `${r.user_intent}\u0000${dbTimeKey(r.timestamp).slice(0, 10)}\u0000${normWork(r.last_work).slice(0, 30)}` : null;
+    const recentGroups: Array<{ head: (typeof recentOrdered)[number]; n: number; same: number; key: string | null }> = [];
     for (const r of recentOrdered) {
       const last = recentGroups[recentGroups.length - 1];
-      if (foldSame && last && similarWork(r.last_work, last.head.last_work)) last.n++;
-      else if (recentGroups.length < 3) recentGroups.push({ head: r, n: 1 });
+      const key = foldSame ? repeatKey(r) : null;
+      const twin = key !== null ? recentGroups.find(g => g.key === key) : undefined;
+      if (twin) twin.same++;
+      else if (foldSame && last && similarWork(r.last_work, last.head.last_work)) last.n++;
+      else if (recentGroups.length < 3) recentGroups.push({ head: r, n: 1, same: 1, key });
       else break;
     }
     const recentSessions = recentGroups.map(g => g.head);
     const runLen = recentGroups.map(g => g.n);
+    const sameLen = recentGroups.map(g => g.same);
 
     // 2.7.3 (PB154-C): loop 최소 카드면 Recent Sessions 를 싣지 않는다(행은 그대로 · 노출만)
     if (recentSessions.length > 0 && tokenBudget > 100 && !card?.minimal) {
@@ -1503,7 +1511,8 @@ function renderFileEvidence(row: {
         // 접을 때도 앞 48 자는 남긴다 — 어느 기록인지 알아볼 수 있게
         const work = (sameAs ? `${workKey.length > 48 ? workKey.slice(0, 48) + '…' : workKey} (${sameAs})`
           : session.last_work.length > 140 ? session.last_work.slice(0, 140) + '...' : session.last_work)
-          + (runLen[i] > 1 ? ` … (×${runLen[i]})` : '');
+          + (runLen[i] > 1 ? ` … (×${runLen[i]})` : '')
+          + (sameLen[i] > 1 ? ` (같은 요약 ${sameLen[i]}회)` : '');
         seenWork.push(workKey);
         // L-76 후속: 본체 cwd 는 순서를 바꾸지 않고 워크트리에서 적힌 행에만 꼬리표(모름 출처는 그대로)
         // T261222-82718c: 체크아웃 칸이 없는 행은 파일 루트(.ops-wt/<작업 ID>)로 보충
