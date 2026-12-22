@@ -6,6 +6,7 @@ import { logger } from './logger.js';
 import { contextCache, makeContextKey, invalidateContext } from './cache.js';
 import { hotFileLabels } from './hot-files.js';
 import { isAutomatedRun } from './run-origin.js';
+import { staleAge } from './db-age.js';
 
 // ===== 타입 정의 =====
 
@@ -33,6 +34,7 @@ export interface ProjectContext {
   directives: Array<{
     directive: string;
     priority: string;
+    created_at?: string | null;
   }>;
   hotPaths: Array<{
     filePath: string;
@@ -133,13 +135,13 @@ async function loadContextFromDB(project: string): Promise<ProjectContext> {
   }>;
 
   // Layer 4: 사용자 지시사항
-  let directives: Array<{ directive: string; priority: string }> = [];
+  let directives: Array<{ directive: string; priority: string; created_at: string | null }> = [];
   // T261222-d74730 (채점 #64): 자동 작업(isAutomatedRun)에는 사람 세션 지시를 싣지 않는다 — session-start·MCP session_start 와 같은 계약.
   if (!isAutomatedRun(process.env, process.cwd())) try {
     directives = db.prepare(`
-      SELECT directive, priority FROM user_directives
+      SELECT directive, priority, created_at FROM user_directives
       WHERE project = ? ORDER BY priority DESC, created_at DESC LIMIT 10
-    `).all(project) as Array<{ directive: string; priority: string }>;
+    `).all(project) as Array<{ directive: string; priority: string; created_at: string | null }>;
   } catch { /* table may not exist yet */ }
 
   // Layer 5: Hot paths (7일 이내, 상위 10개)
@@ -380,7 +382,15 @@ export async function getCompactContext(project: string): Promise<string> {
 
   // 사용자 지시사항
   if (context.directives.length > 0) {
-    const dirs = context.directives.map(d => `${d.priority === 'high' ? '🔴' : '📎'} ${d.directive}`).join(' | ');
+    // T261222-7fabc0 (#66·#67 묶음 C): 날짜 없는 🔴 가 이미 끝난 한 번짜리 요청(「31게임…」)이어도 지금 지시로 읽혔다 —
+    //   훅 카드·MCP session_start 와 같게 기록일(DB 시각)을 붙이고, 24 시간 넘게 낡았으면 🔴 를 떼고 경과를 적는다.
+    const nowMs = Date.now();
+    const dirs = context.directives.map(d => {
+      const age = staleAge(d.created_at, nowMs);
+      return `${d.priority === 'high' && !age ? '🔴' : '📎'} ${d.directive}`
+        + (d.created_at !== undefined ? ` _(recorded ${d.created_at?.slice(0, 16) || '?'} (DB time)`
+          + (age ? ` · ⚠ ${age} — may be a finished one-off request; confirm it still applies before acting` : '') + ')_' : '');
+    }).join(' | ');
     lines.push(`**Directives**: ${dirs}`);
   }
 

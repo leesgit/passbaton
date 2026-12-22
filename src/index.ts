@@ -985,8 +985,10 @@ async function handleTool(name: string, args: Record<string, unknown>): Promise<
             const nowMs = Date.now();
             lines.push(`**Directives**: ${directives.map(d => {
               const age = staleAge(d.created_at, nowMs);
-              return `${d.priority === 'high' ? '🔴' : '📎'} ${d.directive} _(recorded ${d.created_at?.slice(0, 16) || '?'} (DB time)`
-                + (age ? ` · ⚠ ${age} — may be a finished one-off request` : '') + ')_';
+              // T261222-7fabc0 (#66·#67 묶음 C): 낡은 high 는 🔴 를 뗀다 — 훅 카드(session-start)·압축 복구 카드와 같은 계약.
+              return `${d.priority === 'high' && !age ? '🔴' : '📎'} ${d.directive} _(recorded ${d.created_at?.slice(0, 16) || '?'} (DB time)`
+                + (age ? ` · ⚠ ${age} — may be a finished one-off request; confirm it still applies before acting` : '')
+                + (age && d.priority === 'high' ? ' · demoted from high (stale)' : '') + ')_';
             }).join(' | ')}`);
           }
 
