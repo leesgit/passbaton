@@ -337,12 +337,24 @@ function selectStateForCheckout(db: Database.Database, project: string, thisOrig
     const tag = `⚠ not from this checkout (${checkoutLabel(here)}) — written in ${checkoutLabel(from)}${isTaskCheckout(from) ? ' (other task)' : ''}${role ? ` by another automated task (role ${role})` : ''}; not this ${here === null ? 'checkout' : 'worktree'}'s last state`;
     return { ...base, meta: base.meta ? `${base.meta} · ${tag}` : tag };
   };
+  // T261222-16dbef (L-74 재발 · pbaudit #28): 자동 실행(task·헤드리스)이 본체 cwd 에서 고른 행이 다른 작업 사본(작업 ID)이나
+  //   역할이 적힌 자동 작업 프롬프트에서 왔으면 꼬리표 — 전엔 본체·모름 출처면 꼬리표 없이 실렸다.
+  //   같은 판별 함수(isTaskCheckout · rowRole/stateRole)를 쓴다. 워크트리 cwd 는 아래 mine(같은 작업 ID) 우선 · tagged 가 처리한다.
+  const automated = thisOrigin === 'task' || isHeadless();
+  const autoTagged = (res: PickedState | null): PickedState | null => {
+    if (!automated || !res || res.src === 'none') return res;
+    const from = stateCheckout(db, project, res);
+    const role = stateRole(db, project, res);
+    if (!isTaskCheckout(from) && !role) return res;
+    const tag = `⚠ from another automated task${isTaskCheckout(from) ? ` (task ${from})` : ''}${role ? ` (role ${role})` : ''} — not this task's record; this task's prompt is the source of truth`;
+    return { ...res, meta: res.meta ? `${res.meta} · ${tag}` : tag };
+  };
 
   if (here === null && thisOrigin === 'loop') {
     // T261222-c352fc (L-74 재발): loop 의 selectState 는 active_context 를 바로 돌려준다 — 본체에서 **명시적으로** 적힌
     //   최신 적격 행(loop 행 포함)이 있으면 그것을 먼저 쓴다. 없으면 아래 기존 경로(워크트리 출처 처리)로.
     const own = rows.filter(r => rowCheckoutWithRoots(r.file_coverage, r.workspace_writes) === null).find(worked);
-    if (own) return pick(own, `this checkout (${checkoutLabel(null)}) · written by an earlier run, not this run's own last state`);
+    if (own) return autoTagged(pick(own, `this checkout (${checkoutLabel(null)}) · written by an earlier run, not this run's own last state`));
   }
 
   if (here === null) {
@@ -351,12 +363,12 @@ function selectStateForCheckout(db: Database.Database, project: string, thisOrig
     const base = selectState(db, project, thisOrigin);
     if (!base || base.src === 'none') return base;
     const from = stateCheckout(db, project, base);
-    if (typeof from !== 'string') return base;
+    if (typeof from !== 'string') return autoTagged(base);
     // T261222-ca81e4: stateCheckout 과 같은 규칙(칸 없는 행은 파일 루트로) — 칸 없는 .ops-wt 행을 대체 후보로 다시 고르지 않게
     const notWorktree = rows.filter(r => typeof rowCheckoutWithRoots(r.file_coverage, r.workspace_writes) !== 'string');
     // selectState 와 같이 커버리지 없는 행(MCP session_end·옛 훅)은 일한 것으로 본다
     const row = notWorktree.find(r => !r.file_coverage || worked(r));
-    return row ? pick(row, `${checkoutLabel(rowCheckoutWithRoots(row.file_coverage, row.workspace_writes))} · newer worktree records excluded (latest was from ${checkoutLabel(from)})`) : tagged(base, from);
+    return row ? autoTagged(pick(row, `${checkoutLabel(rowCheckoutWithRoots(row.file_coverage, row.workspace_writes))} · newer worktree records excluded (latest was from ${checkoutLabel(from)})`)) : tagged(base, from);
   }
 
   // T261222-c352fc: 칸 없는 행도 파일 루트가 모두 이 워크트리(.ops-wt/<작업 ID>)면 이 작업의 기록으로 본다
