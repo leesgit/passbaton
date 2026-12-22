@@ -206,7 +206,7 @@ describe.skipIf(!built)('PB165-200 Stop 이 고른 분기를 같은 행에 · �
     old.close();
     const out = start(ws, proj);
     expect(stateLine(out)).toBe('📍 **State**: 옛 기록 — 게이트 실행 기록을 정비했다 _(via unknown · recorded 2026-10-22 10:00 (DB time) · origin unknown)_');
-    expect(recent(out)).toEqual(['- [2026-10-22] [origin unknown] 옛 기록 — 게이트 실행 기록을 정비했다 _(via unknown)_']);
+    expect(recent(out)).toEqual(['- [2026-10-22 10:00] [origin unknown] 옛 기록 — 게이트 실행 기록을 정비했다 _(via unknown)_']);
     const db = new Database(dbPath, { readonly: true });
     const cols = (t: string) => (db.prepare(`PRAGMA table_info(${t})`).all() as Array<{ name: string }>).map(c => c.name);
     const s = cols('sessions'), a = cols('active_context');

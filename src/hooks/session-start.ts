@@ -899,6 +899,9 @@ function loadContext(dbPath: string, project: string, source?: string, projectPa
       selectStateForCheckout(db, readProject, stateOrigin, here, sessionId ?? null)));
     // T261222-22ad07: 실제로 카드에 실린 State 글 — Recent 에서 같은 글을 다시 적지 않게(아래 Recent 참고)
     let shownStateText: string | null = null;
+    // T261222-fa8344: 실린 State 의 시각 · State 줄에 이미 「뒤에 기록이 더 있다」 경고가 붙었나 — Recent 첫 줄 아래 안내를 겹치지 않게
+    let shownStateAt: string | null = null;
+    let stateHasNewerNote = false;
     // T261222-d47e11: 작업 키·범위·역할 신호가 없어 거르지 못한 State·Recent 엔 그 기록의 요청 이름(intentLabel)을 붙인다 —
     //   이번 세션(같은 세션 ID)이 앞서 적은 요청과 같은 이름이면 붙이지 않는다. 기록은 그대로 · 노출만.
     const unscoped = !stateKey && !stateScope && !stateRoleEnv;
@@ -995,7 +998,11 @@ function loadContext(dbPath: string, project: string, source?: string, projectPa
         lines.push(led.add('state', stateBlock, picked.src));
         lines.push('');
         tokenBudget -= cost;
-        if (picked.src !== 'none') shownStateText = picked.text.trim();
+        if (picked.src !== 'none') {
+          shownStateText = picked.text.trim();
+          shownStateAt = picked.at ?? null;
+          stateHasNewerNote = Boolean(idleNote || otherNote || laterNote);
+        }
       } else {
         led.omit('state', 'budget', picked.src);
       }
@@ -1254,7 +1261,15 @@ function renderFileEvidence(row: {
           // T261222-a68c50: 이번 작업 역할과 다른 역할·역할 없는 행 — 이번 작업의 마지막 기록이 아니다
           + (roleScoped && !sameRoleRow(session) ? ' [other automated task]' : '');
         // 2.7.3 (PB165-200): 그 행의 생성 출처 — 칸이 없는 옛 DB·NULL 은 via unknown
-        sessionLines.push(`- [${session.timestamp?.slice(0, 10) || '?'}]${tag} ${work} _(${viaWithBasis(session.summary_source, session.summary_basis)})_`);
+        // T261222-fa8344: 날짜만 적으면 같은 날 State(시각까지 적힘)가 더 새 기록처럼 읽혔다 — DB 시각 HH:MM 까지 적는다
+        sessionLines.push(`- [${session.timestamp ? dbTimeKey(session.timestamp).slice(0, 16) : '?'}]${tag} ${work} _(${viaWithBasis(session.summary_source, session.summary_basis)})_`);
+        // T261222-fa8344 (채점 #62 manager 9/10): 파일을 안 고친 세션은 State 를 덮지 않는다 — 위 State 가 이 첫 줄보다 이르면 한 줄 안내.
+        //   State 줄에 이미 뒤 기록 경고가 붙었으면·같은 글이면·이번 작업 묶음(같은 키·같은 역할) 밖의 줄이면 적지 않는다. 기록은 그대로 · 노출만.
+        if (i === 0 && shownStateAt && session.timestamp && !stateHasNewerNote && workKey !== shownStateText
+          && (!keyScoped || sameKey(session)) && (!roleScoped || sameRoleRow(session))
+          && dbTimeKey(shownStateAt) < dbTimeKey(session.timestamp)) {
+          sessionLines.push(`  ⚠ newer than State above (State recorded ${dbTimeKey(shownStateAt).slice(0, 16)} DB time) — later turns did not overwrite State; this line is the latest record.`);
+        }
 
         // ★ 상세(요청 → 한 일 → 커버리지 → 파일)는 **가장 최근 한 건에만** 붙인다.
         //   셋 다 붙이면 예산을 파일 목록이 다 먹고 정작 지시사항이 잘린다.
