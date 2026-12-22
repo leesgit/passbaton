@@ -1,0 +1,110 @@
+// T261222-7b332d (L-74 재발 · #65 표본 8/8) — PASSBATON_TASK(작업 ID)가 있으면 State·Recent 를 같은 작업 ID 기록으로만 한정
+//
+// 표본: 자동 작업 카드의 State 가 다른 작업 ID 의 manager 답 · Recent 첫 줄이 다른 pbaudit 의 결론.
+//   같은 작업 = taskId 칸 또는 작업 사본(.ops-wt/<작업 ID>) 체크아웃 행 · 다른 작업 = State none + 「다른 자동 작업 N건(표시 안 함)」 ·
+//   환경변수 없음 = 기존 동작(active_context). HOME 격리(L-53).
+
+import { describe, it, expect, afterEach } from 'vitest';
+import { spawnSync } from 'child_process';
+import Database from 'better-sqlite3';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { fileURLToPath } from 'url';
+import { migrateSchema } from '../src/db/migrate.js';
+import { readTaskId, isAutomatedRun } from '../src/utils/run-origin.js';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const SESSION_START = path.resolve(here, '../dist/hooks/session-start.js');
+const built = fs.existsSync(SESSION_START);
+if (process.env.CI && !built) throw new Error('dist/ missing — run `npm run build` before the e2e tests');
+
+const roots: string[] = [];
+afterEach(() => {
+  while (roots.length) {
+    try { fs.rmSync(roots.pop()!, { recursive: true, force: true }); } catch { /* noop */ }
+  }
+});
+
+const MINE = 'developer 수정: session-start 카드의 State 한정 조건을 고쳤습니다';
+const MINE_EARLY = 'developer 조사: 카드 State 가 다른 작업 기록인 원인을 찾았습니다';
+const OTHER = 'manager 결론: 채점은 끝났고 새 작업은 만들지 않습니다';
+
+/** 본체 cwd · 출처 없음 · 이 작업(taskId 칸 00:30 · 작업 사본 체크아웃 01:00) + 다른 작업 사본 행(01:30 · active_context) */
+function card(taskId: string | undefined): string {
+  const ws = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'pb-7b33-')));
+  roots.push(ws);
+  const proj = path.join(ws, 'apps', 'game');
+  fs.mkdirSync(path.join(proj, '.git'), { recursive: true });
+  fs.mkdirSync(path.join(ws, '.claude'), { recursive: true });
+  const home = path.join(ws, 'home');
+  fs.mkdirSync(home);
+  const db = new Database(path.join(ws, '.claude', 'sessions.db'));
+  migrateSchema(db);
+  const ins = db.prepare(`INSERT INTO sessions (project, last_work, timestamp, file_coverage, workspace_writes, modified_files)
+    VALUES ('game', ?, ?, ?, '[]', '["src/a.ts"]')`);
+  ins.run(MINE_EARLY, '2026-12-22 00:30:00', JSON.stringify({ source: 'turn_scoped', checkout: null, taskId: 'T261222-aaaaaa' }));
+  ins.run(MINE, '2026-12-22 01:00:00', JSON.stringify({ source: 'turn_scoped', checkout: 'T261222-aaaaaa' }));
+  ins.run(OTHER, '2026-12-22 01:30:00', JSON.stringify({ source: 'turn_scoped', checkout: 'T261222-bbbbbb' }));
+  db.prepare("INSERT INTO active_context (project, current_state, updated_at) VALUES ('game', ?, ?)").run(OTHER, '2026-12-22 01:30:00');
+  db.close();
+  const env: NodeJS.ProcessEnv = { ...process.env, WORKSPACE_ROOT: ws, HOME: home, USERPROFILE: home };
+  for (const k of ['PASSBATON_ROLE', 'PASSBATON_HEADLESS', 'PASSBATON_HEADLESS_AS_LOOP', 'CLAUDE_CODE_ENTRYPOINT',
+    'PASSBATON_TASK', 'PASSBATON_TASK_KEY', 'PASSBATON_SCOPE', 'PASSBATON_TASK_ROLE']) delete env[k];
+  if (taskId !== undefined) env.PASSBATON_TASK = taskId;
+  const r = spawnSync('node', [SESSION_START], { input: JSON.stringify({ cwd: proj, session_id: 'S', source: 'startup' }), encoding: 'utf-8', env });
+  expect(r.status, `session-start exit (stderr: ${r.stderr?.slice(0, 300)})`).toBe(0);
+  return r.stdout;
+}
+
+const stateLine = (out: string) => out.split(/\r?\n/).find(l => l.includes('📍')) ?? '';
+const recentLines = (out: string) => out.split(/\r?\n/).filter(l => /^- \[\d{4}-/.test(l));
+
+describe('readTaskId', () => {
+  it('미설정·빈 값·꼴이 틀린 값 = null · 앞뒤 공백만 허용', () => {
+    expect(readTaskId({})).toBeNull();
+    expect(readTaskId({ PASSBATON_TASK: '  ' })).toBeNull();
+    expect(readTaskId({ PASSBATON_TASK: 'pbaudit' })).toBeNull();
+    expect(readTaskId({ PASSBATON_TASK: 'T261222-7b332d:developer' })).toBeNull();
+    expect(readTaskId({ PASSBATON_TASK: ' T261222-7b332d ' })).toBe('T261222-7b332d');
+  });
+  it('작업 ID 만 있어도 자동 작업이다(사람 Directives 생략 신호)', () => {
+    expect(isAutomatedRun({ PASSBATON_TASK: 'T261222-7b332d' })).toBe(true);
+    expect(isAutomatedRun({})).toBe(false);
+  });
+});
+
+describe.skipIf(!built)('T261222-7b332d 작업 ID 로 State·Recent 한정', () => {
+  it('같은 작업: State = 이 작업 행 · Recent 는 이 작업 행만 · 다른 작업은 한 줄 건수', () => {
+    const out = card('T261222-aaaaaa');
+    const line = stateLine(out);
+    expect(line).toContain(MINE);
+    expect(line).toContain('same task ID (T261222-aaaaaa)');
+    expect(line).not.toContain(OTHER);
+    const recent = recentLines(out);
+    expect(recent.length).toBe(2);
+    expect(recent[0]).toContain(MINE);
+    expect(recent[1]).toContain(MINE_EARLY);
+    expect(out).not.toContain(OTHER);
+    expect(out).toContain('다른 자동 작업 1건(표시 안 함)');
+  });
+
+  it('다른 작업: State = none · Recent 줄 없음 · 「다른 자동 작업 3건(표시 안 함)」', () => {
+    const out = card('T261222-cccccc');
+    const line = stateLine(out);
+    expect(line).toMatch(/: none\b/);
+    expect(line).not.toContain(OTHER);
+    expect(line).not.toContain(MINE);
+    expect(recentLines(out)).toEqual([]);
+    expect(out).not.toContain(OTHER);
+    expect(out).not.toContain(MINE);
+    expect(out).toContain('다른 자동 작업 3건(표시 안 함)');
+  });
+
+  it('환경변수 없음: 기존 동작(active_context) · 건수 줄 없음', () => {
+    const out = card(undefined);
+    expect(stateLine(out)).toContain(OTHER);
+    expect(stateLine(out)).not.toContain('same task ID');
+    expect(out).not.toContain('표시 안 함');
+  });
+});

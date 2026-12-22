@@ -95,6 +95,19 @@ export function readTaskRole(env: NodeJS.ProcessEnv = process.env): string | nul
 }
 
 /**
+ * T261222-7b332d (L-74 재발 · #65 표본 8/8): 실행기가 넘기는 **작업 ID**(선택 · ops-hub 작업 ID 꼴 `T<yymmdd>-<6 hex>`).
+ * 설정되면 Stop 훅이 sessions.file_coverage.taskId 에 적고(스키마 변경 없음), SessionStart 는 State·Recent 를
+ * 같은 작업 ID 기록(taskId 칸 또는 작업 사본 `.ops-wt/<작업 ID>` 체크아웃)**만**으로 한정한다 — 작업 키·범위·역할보다 앞선다.
+ * 미설정·빈 값·꼴이 틀린 값 = null(기존 동작). 앞뒤 공백만 허용.
+ */
+export const TASK_ID_ENV = 'PASSBATON_TASK';
+
+export function readTaskId(env: NodeJS.ProcessEnv = process.env): string | null {
+  const v = env[TASK_ID_ENV]?.trim();
+  return v && /^T\d{6}-[0-9a-f]{6}$/i.test(v) ? v : null;
+}
+
+/**
  * T261222-a9c15a (L-74 재발 · 자동 작업 간 소속): 실행기가 넘기는 **실행 범위**(선택 · 예: pbaudit · manager).
  * 설정되면 Stop 훅이 sessions.file_coverage.scope 에 적고(스키마 변경 없음), SessionStart 는 State·Recent 를
  * 같은 범위로 적힌 행**만**으로 제한한다 — 다른 범위(다른 자동 작업)의 결론을 「마지막 상태」 로 싣지 않게.
@@ -121,5 +134,5 @@ export function originOf(raw: unknown): RunOrigin {
  */
 export function isAutomatedRun(env: NodeJS.ProcessEnv = process.env, cwd?: string | null): boolean {
   return readRunOrigin(env, cwd) !== 'unknown' || isHeadless(env)
-    || readTaskKey(env) !== null || readScope(env) !== null || readTaskRole(env) !== null;
+    || readTaskKey(env) !== null || readScope(env) !== null || readTaskRole(env) !== null || readTaskId(env) !== null;
 }
