@@ -213,6 +213,11 @@ function rowCheckout(fileCoverage: string | null | undefined): string | null | u
   }
 }
 const checkoutLabel = (c: string | null | undefined) => (c === undefined ? 'checkout unknown' : c === null ? 'main checkout' : `worktree ${c}`);
+/**
+ * T261222-03b10b: 워크트리 이름이 ops-hub 작업 ID 꼴(`T<yymmdd>-<6 hex>` · .ops-wt/<작업 ID>)이면 true — 그 행은 **다른 작업**의 기록이다.
+ * 그 밖 이름(사람이 만든 워크트리)은 false(작업이라고 추정하지 않는다). 작업 ID 자체는 checkoutLabel 이 이미 적는다.
+ */
+const isTaskCheckout = (c: string | null | undefined): c is string => typeof c === 'string' && /^T\d{6}-[0-9a-f]{6}$/i.test(c);
 
 /**
  * T261222-e30ed3: 행의 역할 — 자동 작업 프롬프트는 첫 줄이 `# 역할: <role>` 이다(user_intent 앞부분).
@@ -329,7 +334,7 @@ function selectStateForCheckout(db: Database.Database, project: string, thisOrig
   const tagged = (base: PickedState, from: string | null | undefined): PickedState => {
     // T261222-e30ed3: 그 행의 요청 첫 줄이 `역할: <role>` (자동 작업 프롬프트)면 다른 자동 작업이라고 역할과 함께 적는다
     const role = stateRole(db, project, base);
-    const tag = `⚠ not from this checkout (${checkoutLabel(here)}) — written in ${checkoutLabel(from)}${role ? ` by another automated task (role ${role})` : ''}; not this ${here === null ? 'checkout' : 'worktree'}'s last state`;
+    const tag = `⚠ not from this checkout (${checkoutLabel(here)}) — written in ${checkoutLabel(from)}${isTaskCheckout(from) ? ' (other task)' : ''}${role ? ` by another automated task (role ${role})` : ''}; not this ${here === null ? 'checkout' : 'worktree'}'s last state`;
     return { ...base, meta: base.meta ? `${base.meta} · ${tag}` : tag };
   };
 
@@ -809,7 +814,8 @@ function renderFileEvidence(row: {
         const otherCheckout = byCheckout ? rowCo !== here : here === null && typeof rowCo === 'string';
         const role = hasEvidence ? rowRole(session.user_intent) : null;
         const tag = (markUnknown && session.run_origin !== 'loop' ? (session.run_origin === 'task' ? ' [origin task]' : ' [origin unknown]') : '')
-          + (otherCheckout ? ` [other checkout: ${checkoutLabel(rowCo)}]` : '')
+          // T261222-03b10b: 다른 .ops-wt 작업 사본(작업 ID 이름)이면 다른 작업이라고 덧붙인다
+          + (otherCheckout ? ` [other checkout: ${checkoutLabel(rowCo)}${isTaskCheckout(rowCo) ? ' · other task' : ''}]` : '')
           // T261222-e30ed3: 요청 첫 줄이 `역할: <role>` 인 행(자동 작업 프롬프트)은 역할을 적는다 — 같은 체크아웃이라도 다른 역할의 작업일 수 있다
           + (role ? ` [automated task · role ${role}]` : '');
         // 2.7.3 (PB165-200): 그 행의 생성 출처 — 칸이 없는 옛 DB·NULL 은 via unknown

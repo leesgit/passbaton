@@ -30,14 +30,14 @@ afterEach(() => {
 });
 
 /** ws/apps/game = 본체 레포(.git 디렉터리) · ws/apps/game/.ops-wt/T1 = 그 워크트리(.git 파일) */
-function workspace() {
+function workspace(name = 'T1') {
   const ws = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'pb-l76-')));
   roots.push(ws);
   const proj = path.join(ws, 'apps', 'game');
-  fs.mkdirSync(path.join(proj, '.git', 'worktrees', 'T1'), { recursive: true });
-  const wt = path.join(proj, '.ops-wt', 'T1');
+  fs.mkdirSync(path.join(proj, '.git', 'worktrees', name), { recursive: true });
+  const wt = path.join(proj, '.ops-wt', name);
   fs.mkdirSync(wt, { recursive: true });
-  fs.writeFileSync(path.join(wt, '.git'), `gitdir: ${path.join(proj, '.git', 'worktrees', 'T1')}\n`);
+  fs.writeFileSync(path.join(wt, '.git'), `gitdir: ${path.join(proj, '.git', 'worktrees', name)}\n`);
   fs.mkdirSync(path.join(ws, '.claude'), { recursive: true });
   const home = path.join(ws, 'home');
   fs.mkdirSync(home);
@@ -178,5 +178,54 @@ describe.skipIf(!built)('L-76 State·Recent 체크아웃 소속', () => {
     const s = stateLine(start(ws, home, proj));
     expect(s).toContain(old);
     expect(s).not.toMatch(/checkout/);
+  });
+});
+
+// T261222-03b10b: .ops-wt/<작업 ID> 작업 사본끼리 — 다른 작업 사본 행에는 작업 ID(worktree 이름)와 'other task' 표시
+describe.skipIf(!built)('T261222-03b10b 다른 작업 사본 행 표시', () => {
+  const ME = 'T261222-aaaaaa';
+  const OTHER = 'T261222-bbbbbb';
+  const MY_WORK = '이번 작업 사본 — 타일 캐시 만료 조건을 고쳤습니다';
+  const OTHER_WORK = '다른 작업 사본 — 알림 묶음 전송 간격을 바꿨습니다';
+
+  it('같은 cwd 행: State·Recent 첫 행 = 이 작업 사본 · other task 표시 없음 · 다른 작업 행만 표시', () => {
+    const { ws, wt, home, dbPath } = workspace(ME);
+    seed(dbPath, [
+      { work: MY_WORK, at: '2026-12-22 01:00:00', checkout: ME },
+      { work: OTHER_WORK, at: '2026-12-22 02:00:00', checkout: OTHER },
+    ], OTHER_WORK);
+    const out = start(ws, home, wt);
+    const s = stateLine(out);
+    expect(s).toContain(MY_WORK);
+    expect(s).toContain(`this checkout (worktree ${ME})`);
+    expect(s).not.toContain('other task');
+    const r = recentLines(out);
+    expect(r[0]).toContain(MY_WORK);
+    expect(r[0]).not.toContain('[other checkout');
+    expect(r[0]).not.toContain('other task');
+    expect(r[1]).toContain(OTHER_WORK);
+    expect(r[1]).toContain(`[other checkout: worktree ${OTHER} · other task]`);
+  });
+
+  it('다른 cwd 행: 이 작업 사본 기록이 없으면 State·Recent 첫 행에 작업 ID + other task', () => {
+    const { ws, wt, home, dbPath } = workspace(ME);
+    seed(dbPath, [{ work: OTHER_WORK, at: '2026-12-22 02:00:00', checkout: OTHER }], OTHER_WORK);
+    const out = start(ws, home, wt);
+    const s = stateLine(out);
+    expect(s).toContain(OTHER_WORK);
+    expect(s).toContain(`⚠ not from this checkout (worktree ${ME}) — written in worktree ${OTHER} (other task)`);
+    const r = recentLines(out);
+    expect(r[0]).toContain(OTHER_WORK);
+    expect(r[0]).toContain(`[other checkout: worktree ${OTHER} · other task]`);
+  });
+
+  it('작업 ID 꼴이 아닌 워크트리 이름은 other task 라고 하지 않는다', () => {
+    const { ws, wt, home, dbPath } = workspace(ME);
+    seed(dbPath, [{ work: OTHER_WORK, at: '2026-12-22 02:00:00', checkout: 'feature-x' }], OTHER_WORK);
+    const out = start(ws, home, wt);
+    expect(stateLine(out)).toContain('written in worktree feature-x;');
+    const r = recentLines(out);
+    expect(r[0]).toContain('[other checkout: worktree feature-x]');
+    expect(r[0]).not.toContain('other task');
   });
 });
