@@ -136,7 +136,8 @@ const CARD_CHARS = clampCardChars(process.env.PASSBATON_CARD_CHARS, 3200);
  */
 // src: 2.8 (PB170-100 N3) 주입 원장의 원천 식별 — active_context · sessions:<id> · none (출력에는 쓰지 않는다)
 // at: L-74 — 고른 기록의 DB 시각(낡음 경고용 · 출력 글은 meta 가 따로 낸다)
-type PickedState = { text: string; blockers: string | null; meta: string | null; via: string | null; src?: string; at?: string | null };
+// T261222-79e07a: own = 이 실행(같은 세션 ID)이 앞서 적은 기록 — 「다른 실행의 기록」 라벨을 달지 않는다
+type PickedState = { text: string; blockers: string | null; meta: string | null; via: string | null; src?: string; at?: string | null; own?: boolean };
 function selectState(db: Database.Database, project: string, thisOrigin: RunOrigin): PickedState | null {
   const activeCols = new Set((db.prepare('PRAGMA table_info(active_context)').all() as Array<{ name: string }>).map(c => c.name));
   const active = db.prepare(`SELECT current_state, blockers, updated_at${activeCols.has('state_source') ? ', state_source' : ''}${activeCols.has('state_basis') ? ', state_basis' : ''} FROM active_context WHERE project = ?`).get(project) as
@@ -298,22 +299,23 @@ function rowCheckoutWithRoots(fileCoverage: string | null | undefined, workspace
  * here 가 null(본체 cwd)이면 selectState 결과를 쓰되, 그것이 워크트리 행에서 왔으면 워크트리 행을 뺀 최신 적격 행으로
  * 바꾸거나(없으면) 출처 꼬리표를 붙인다(L-76 후속 · 본체 세션이 .ops-wt 작업을 자기 마지막 상태로 읽던 문제).
  */
-function selectStateForCheckout(db: Database.Database, project: string, thisOrigin: RunOrigin, here: string | null): PickedState | null {
+function selectStateForCheckout(db: Database.Database, project: string, thisOrigin: RunOrigin, here: string | null, sessionId: string | null = null): PickedState | null {
   const cols = new Set((db.prepare('PRAGMA table_info(sessions)').all() as Array<{ name: string }>).map(c => c.name));
   if (!cols.has('file_coverage')) return selectState(db, project, thisOrigin);
   const hasOrigin = cols.has('run_origin');
   const hasEvidence = ['workspace_writes', 'modified_files'].every(c => cols.has(c));
   const hasSource = cols.has('summary_source');
   const hasBasis = cols.has('summary_basis');
+  const hasSession = cols.has('session_id');
   const rows = db.prepare(`
-    SELECT id, last_work, issues, timestamp, file_coverage${hasEvidence ? ', workspace_writes, modified_files' : ''}${hasSource ? ', summary_source' : ''}${hasBasis ? ', summary_basis' : ''} FROM sessions
+    SELECT id, last_work, issues, timestamp, file_coverage${hasEvidence ? ', workspace_writes, modified_files' : ''}${hasSource ? ', summary_source' : ''}${hasBasis ? ', summary_basis' : ''}${hasSession ? ', session_id' : ''} FROM sessions
     WHERE project = ?
       ${hasOrigin && thisOrigin !== 'loop' ? "AND COALESCE(run_origin, 'unknown') != 'loop'" : ''}
       AND last_work NOT IN ('Session ended', 'Session work completed', 'Session started', '')
       AND length(last_work) > 15
     ORDER BY timestamp DESC, id DESC LIMIT 200
   `).all(project) as Array<{ id: number; last_work: string; issues: string | null; timestamp: string | null; file_coverage: string | null;
-    workspace_writes?: string | null; modified_files?: string | null; summary_source?: string | null; summary_basis?: string | null }>;
+    workspace_writes?: string | null; modified_files?: string | null; summary_source?: string | null; summary_basis?: string | null; session_id?: string | null }>;
   const parse = <T>(raw: string | null | undefined, fallback: T): T => {
     if (!raw) return fallback;
     try { return JSON.parse(raw) as T; } catch { return fallback; }
@@ -354,6 +356,15 @@ function selectStateForCheckout(db: Database.Database, project: string, thisOrig
     if (!isTaskCheckout(from) && !role) return res;
     return excluded(`latest eligible record is from another automated task${isTaskCheckout(from) ? ` (task ${from})` : ''}${role ? ` (role ${role})` : ''}`);
   };
+
+  // T261222-79e07a: 본체 cwd 에서 도는 자동 작업(.ops-wt 없는 역할)은 체크아웃으로 작업을 가를 수 없다 —
+  //   ops-hub 는 작업마다 --session-id 를 주고 재개 때 --resume 로 같은 값을 쓰므로, 같은 세션 ID 로 적힌 행 = 같은 작업 ID·역할의 기록.
+  //   그 행만 이 작업의 State 로 쓴다(꼬리표 없이 · own). 없으면 아래 기존 경로(다른 자동 작업 기록은 none + 이유).
+  if (automated && here === null && sessionId && hasSession) {
+    const own = rows.filter(r => r.session_id === sessionId);
+    const row = own.find(worked) ?? own[0];
+    if (row) return { ...pick(row, `this session (${sessionId.slice(0, 8)}) · same automated task, written earlier in this run`), own: true };
+  }
 
   if (here === null && thisOrigin === 'loop') {
     // T261222-c352fc (L-74 재발): loop 의 selectState 는 active_context 를 바로 돌려준다 — 본체에서 **명시적으로** 적힌
@@ -604,13 +615,15 @@ function loadContext(dbPath: string, project: string, source?: string, projectPa
     // L-76: 워크트리 cwd 면 같은 체크아웃의 기록을 먼저 · 본체 cwd(here=null)는 기존 그대로
     const here = checkoutId(hookCwd || process.cwd());
     const stateOrigin = readRunOrigin();
-    const picked = selectStateForCheckout(db, readProject, stateOrigin, here);
+    // T261222-79e07a: 본체 cwd 자동 작업은 같은 세션 ID(같은 ops-hub 작업의 재개) 기록을 이 작업의 State 로
+    const picked = selectStateForCheckout(db, readProject, stateOrigin, here, sessionId ?? null);
     if (picked) {
       // 카드가 있으면 State 는 「마지막으로 기록된 것」일 뿐이다 — 정본은 카드 쪽이다.
       // 컴팩션 직후라도 이 값은 마지막 Stop 이 적은 것이지 컴팩션이 만든 것이 아니다(2.6.1).
       // L-76 확장: 헤드리스(자동) 실행은 워크트리·본체 어디서든 이 값이 **다른 실행의 기록**이다 — 정본은 작업 프롬프트
       // ops-next (T261222-2d4fe2): PASSBATON_ROLE=task(서로 독립된 자동 작업)면 다른 작업의 기록이라고 가장 먼저 적는다
-      const stateLabel = stateOrigin === 'task' ? '📍 **Last state of another task (not this one)** (independent automated task — this task\'s prompt is the source of truth)'
+      const stateLabel = picked.own ? '📍 **Earlier state of this run** (same session ID — written before this resume; this task\'s prompt is the source of truth)'
+        : stateOrigin === 'task' ? '📍 **Last state of another task (not this one)** (independent automated task — this task\'s prompt is the source of truth)'
         : isHeadless() ? '📍 **Record from another run** (headless/automated session — not this run\'s state; this run\'s task prompt is the source of truth)'
         : card?.anyRead ? '📍 **Last recorded state** (DB · may be stale — the resume card above wins)'
         : source === 'compact' ? '📍 **Last recorded state** (DB · from the last Stop, not from this compaction)'
