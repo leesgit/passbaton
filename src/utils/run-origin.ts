@@ -81,6 +81,19 @@ export function readTaskKey(env: NodeJS.ProcessEnv = process.env): string | null
   return v && /^[^\s\x00-\x1f\x7f]{1,120}$/.test(v) ? v : null;
 }
 
+/**
+ * T261222-a68c50 (L-74 재발 · 자동 작업 간 소속): 실행기가 넘기는 **이번 작업의 역할**(선택 · 예: ops-hub 작업 역할 developer·manager).
+ * 설정되면 SessionStart 는 State 를 같은 역할(요청 첫 줄 `역할: <role>`)로 적힌 행에서만 고르고, Recent 는 같은 역할 행을 앞에 ·
+ * 다른 역할·역할 없는 행엔 꼬리표를 단다. Stop 훅이 따로 적을 칸은 없다(역할은 이미 요청 글에 있다).
+ * 미설정·빈 값·꼴이 틀린 값 = null(기존 동작). 꼴은 rowRole 과 같다(영문으로 시작 · 영문·숫자·_- · 31 자 이하).
+ */
+export const TASK_ROLE_ENV = 'PASSBATON_TASK_ROLE';
+
+export function readTaskRole(env: NodeJS.ProcessEnv = process.env): string | null {
+  const v = env[TASK_ROLE_ENV]?.trim();
+  return v && /^[A-Za-z][A-Za-z0-9_-]{0,30}$/.test(v) ? v : null;
+}
+
 /** DB 칸 값을 출처로. NULL·모르는 값 = unknown. */
 export function originOf(raw: unknown): RunOrigin {
   return raw === 'loop' ? 'loop' : raw === 'task' ? 'task' : 'unknown';

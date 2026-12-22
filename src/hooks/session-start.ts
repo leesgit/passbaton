@@ -17,7 +17,7 @@ import { InjectLedger, sha12 } from '../utils/inject-ledger.js';
 import { traceResumeEvent } from '../utils/resume-event.js';
 import { readTailLines, matchCompaction } from '../utils/compact-id.js';
 import { handoverBeforeBoundary } from '../utils/handover.js';
-import { readRunOrigin, readTaskKey, isHeadless, type RunOrigin } from '../utils/run-origin.js';
+import { readRunOrigin, readTaskKey, readTaskRole, isHeadless, type RunOrigin } from '../utils/run-origin.js';
 import { viaWithBasis } from '../utils/summary-source.js';
 import { readRoutingDeclaration, releaseCommand, routedBlock, currentRoute, routeClearedBlock, isWorkspaceRootCwd, routeRowId, recordAttribution } from '../utils/routing.js';
 import { staleAge } from '../utils/db-age.js';
@@ -138,7 +138,8 @@ const CARD_CHARS = clampCardChars(process.env.PASSBATON_CARD_CHARS, 3200);
 // at: L-74 — 고른 기록의 DB 시각(낡음 경고용 · 출력 글은 meta 가 따로 낸다)
 // T261222-79e07a: own = 이 실행(같은 세션 ID)이 앞서 적은 기록 — 「다른 실행의 기록」 라벨을 달지 않는다
 // T261222-83e2af: keyed = 같은 작업 키(PASSBATON_TASK_KEY)로 적힌 기록
-type PickedState = { text: string; blockers: string | null; meta: string | null; via: string | null; src?: string; at?: string | null; own?: boolean; keyed?: boolean };
+// T261222-a68c50: sameRole = 이번 작업 역할(PASSBATON_TASK_ROLE)과 같은 역할로 적힌 기록
+type PickedState = { text: string; blockers: string | null; meta: string | null; via: string | null; src?: string; at?: string | null; own?: boolean; keyed?: boolean; sameRole?: boolean };
 function selectState(db: Database.Database, project: string, thisOrigin: RunOrigin): PickedState | null {
   const activeCols = new Set((db.prepare('PRAGMA table_info(active_context)').all() as Array<{ name: string }>).map(c => c.name));
   const active = db.prepare(`SELECT current_state, blockers, updated_at${activeCols.has('state_source') ? ', state_source' : ''}${activeCols.has('state_basis') ? ', state_basis' : ''} FROM active_context WHERE project = ?`).get(project) as
@@ -502,6 +503,49 @@ function selectStateForTaskKey(db: Database.Database, project: string, key: stri
 }
 
 /**
+ * T261222-a68c50 (L-74 재발 · 채점 #54 V2 4/6): 이번 작업 역할(PASSBATON_TASK_ROLE)이 있으면 State 는 **같은 역할로 적힌 행**
+ *   (요청 첫 줄 `역할: <role>` · rowRole)에서만 고른다 — 다른 역할(manager 결론이 pbaudit State 로 등)·역할 없는 행으로 채우지 않는다.
+ *   같은 역할이라도 다른 작업일 수 있으므로 meta 에 그렇게 적는다. 없으면 'none (other role)'. 행은 그대로 · 노출만.
+ *   작업 키가 있으면 키가 앞선다(이 함수는 불리지 않는다). 역할이 없으면 불리지 않는다(기존 동작).
+ */
+function selectStateForTaskRole(db: Database.Database, project: string, role: string): PickedState {
+  const other: PickedState = { text: 'none (other role)', blockers: null, via: null, src: 'none',
+    meta: `no record written with role ${role} — records of other roles/automated tasks are excluded from this card; this task's prompt is the source of truth` };
+  const cols = new Set((db.prepare('PRAGMA table_info(sessions)').all() as Array<{ name: string }>).map(c => c.name));
+  if (!cols.has('user_intent')) return other;
+  const hasEvidence = ['file_coverage', 'workspace_writes', 'modified_files'].every(c => cols.has(c));
+  const hasSource = cols.has('summary_source');
+  const hasBasis = cols.has('summary_basis');
+  const rows = db.prepare(`
+    SELECT id, last_work, issues, timestamp, user_intent${hasEvidence ? ', file_coverage, workspace_writes, modified_files' : ''}${hasSource ? ', summary_source' : ''}${hasBasis ? ', summary_basis' : ''} FROM sessions
+    WHERE project = ?
+      AND user_intent IS NOT NULL
+      AND last_work NOT IN ('Session ended', 'Session work completed', 'Session started', '')
+      AND length(last_work) > 15
+    ORDER BY timestamp DESC, id DESC LIMIT 200
+  `).all(project) as Array<{ id: number; last_work: string; issues: string | null; timestamp: string | null; user_intent: string | null;
+    file_coverage?: string | null; workspace_writes?: string | null; modified_files?: string | null; summary_source?: string | null; summary_basis?: string | null }>;
+  const parse = <T>(raw: string | null | undefined, fallback: T): T => {
+    if (!raw) return fallback;
+    try { return JSON.parse(raw) as T; } catch { return fallback; }
+  };
+  // selectStateForTaskKey 의 worked 와 같은 기준 — 없으면 같은 역할의 최신 행
+  const worked = (r: typeof rows[number]) => {
+    const ws = parse<Array<{ written?: string[]; committed?: string[] }>>(r.workspace_writes, []);
+    if (ws.some(w => (w.written?.length ?? 0) > 0 || (w.committed?.length ?? 0) > 0)) return true;
+    const cov = parse<{ source?: string } | null>(r.file_coverage, null);
+    return cov?.source === 'turn_scoped' && parse<string[]>(r.modified_files, []).length > 0;
+  };
+  const mine = rows.filter(r => rowRole(r.user_intent) === role);
+  const row = mine.find(worked) ?? mine[0];
+  if (!row) return other;
+  const blockers = row.issues && row.issues.trim() !== '' && parse<unknown>(row.issues, undefined) === undefined ? row.issues : null;
+  const when = row.timestamp ? `recorded ${row.timestamp.slice(0, 16)} (DB time)` : 'recorded ?';
+  return { text: row.last_work, blockers, meta: `${when} · same role (${role}) · may be another task of the same role`,
+    via: viaWithBasis(row.summary_source, row.summary_basis), src: `sessions:${row.id}`, at: row.timestamp, sameRole: true };
+}
+
+/**
  * T261222-f65633: State 시각보다 **새** sessions 행 중 파일을 고치지 않은 것의 수.
  * Stop 훅은 일한 턴만 State 를 덮으므로(selectState 의 worked 와 같은 기준) manager·pbaudit·qa 처럼 파일을 안 고치는
  * 세션이 연달아 돌면 State 가 Recent 첫 줄보다 오래된다 — 그 이유를 카드에 적기 위한 수.
@@ -771,8 +815,11 @@ function loadContext(dbPath: string, project: string, source?: string, projectPa
     // T261222-ceb3a1: loop 는 고른 기록이 다른 작업 사본·다른 자동 작업 것이면 꼬리표
     // T261222-83e2af: 작업 키(PASSBATON_TASK_KEY)가 있으면 같은 키 기록만 · 없으면 기존 그대로
     const stateKey = readTaskKey();
+    // T261222-a68c50: 작업 키가 없고 작업 역할(PASSBATON_TASK_ROLE)이 있으면 같은 역할 기록만 · 둘 다 없으면 기존 그대로
+    const stateRoleEnv = stateKey ? null : readTaskRole();
     // T261222-7f46eb: loop 는 다른 loop 실행의 결론을 State 글로 싣지 않는다(반복 고리 차단)
-    const picked = stateKey ? selectStateForTaskKey(db, readProject, stateKey) : loopConclusionWithheld(db, readProject, stateOrigin, loopRunTagged(db, readProject, stateOrigin, here,
+    const picked = stateKey ? selectStateForTaskKey(db, readProject, stateKey)
+      : stateRoleEnv ? selectStateForTaskRole(db, readProject, stateRoleEnv) : loopConclusionWithheld(db, readProject, stateOrigin, loopRunTagged(db, readProject, stateOrigin, here,
       selectStateForCheckout(db, readProject, stateOrigin, here, sessionId ?? null)));
     // T261222-22ad07: 실제로 카드에 실린 State 글 — Recent 에서 같은 글을 다시 적지 않게(아래 Recent 참고)
     let shownStateText: string | null = null;
@@ -785,7 +832,7 @@ function loadContext(dbPath: string, project: string, source?: string, projectPa
       //   다른 자동 작업의 결론이 이 실행의 상태로 읽혔다(meta 꼬리표는 괄호 안 · 빠지는 경로도 있었다). 라벨 자체에 출처를 적는다 — 기록은 그대로 · 노출만.
       //   같은 작업 사본(.ops-wt/<이 작업 ID>)에서 적힌 행 = 이 작업의 앞선 실행 · 역할이 적힌 행·다른 작업 사본 행 = 다른 자동 작업 · 그 밖 = 다른 실행.
       let loopLabel: string | null = null;
-      if (stateOrigin === 'loop' && picked.src !== 'none' && !picked.own && !picked.keyed) {
+      if (stateOrigin === 'loop' && picked.src !== 'none' && !picked.own && !picked.keyed && !picked.sameRole) {
         const inThisTaskCheckout = isTaskCheckout(here) && (picked.meta?.includes(` · this checkout (${checkoutLabel(here)})`) ?? false);
         if (inThisTaskCheckout) {
           loopLabel = '📍 **Earlier state in this task checkout** (written by an earlier run in this worktree — this task\'s prompt is the source of truth)';
@@ -801,10 +848,13 @@ function loadContext(dbPath: string, project: string, source?: string, projectPa
       // T261222-19329a (L-74 재발 · 표본 2/7): 신호 없는 본체 cwd 세션(pbaudit 등 · origin unknown · 헤드리스 아님)은 역할이 적힌 다른 자동 작업의
       //   결론이 meta 꼬리표만 단 채 「📍 **State**」 라벨로 실렸다. 그 기록이 자동 작업 프롬프트에서 왔으면 라벨에 「이전 작업 기록」 이라고 적는다 —
       //   기록 쪽 사실(역할이 적힌 요청)이라 사람 세션에서도 맞는 말이다. 역할 없는 기록(사람 세션)은 기존 라벨 그대로. 기록은 그대로 · 노출만.
-      const otherTaskRole = stateOrigin === 'unknown' && !isHeadless() && !stateKey && picked.src !== 'none' && !picked.own && !picked.keyed
+      const otherTaskRole = stateOrigin === 'unknown' && !isHeadless() && !stateKey && !stateRoleEnv && picked.src !== 'none' && !picked.own && !picked.keyed
         ? stateRole(db, readProject, picked) : null;
       const stateLabel = picked.keyed ? '📍 **Earlier state of this task** (same task key — written by an earlier run of this task; this task\'s prompt is the source of truth)'
         : stateKey ? '📍 **State of this task**'
+        // T261222-a68c50: 같은 역할 기록 — 이 작업의 것이라고 단정하지 않는다
+        : picked.sameRole ? `📍 **Earlier state of role ${stateRoleEnv}** (same role — may be another task of this role; this task's prompt is the source of truth)`
+        : stateRoleEnv ? `📍 **State of role ${stateRoleEnv}**`
         : picked.own ? '📍 **Earlier state of this run** (same session ID — written before this resume; this task\'s prompt is the source of truth)'
         : stateOrigin === 'task' ? '📍 **Last state of another task (not this one)** (independent automated task — this task\'s prompt is the source of truth)'
         : loopLabel ? loopLabel
@@ -817,14 +867,15 @@ function loadContext(dbPath: string, project: string, source?: string, projectPa
       // T261222-e786c1 (L-74 재발 · pbaudit V2): 증거 없는 턴은 State 를 덮지 않는다(session-end) — State 시각이 가장 새 적격 행보다
       //   이르면 meta 끝에 꼬리표. 아래 경고 줄들과 달리 늘 붙는다(경고 줄이 빠지거나 예산에 잘려도 같은 줄에서 보이게). 같거나 늦으면 없음
       // T261222-83e2af: 같은 키 State 는 다른 키 행이 더 새도 이 작업의 기록이 맞다 — 낡음 비교·「다른 작업」 경고를 하지 않는다
-      const latestAt = picked.src !== 'none' && !picked.keyed && picked.at ? newestRecentAt(db, readProject, stateOrigin, picked.text) : null;
+      // T261222-a68c50: 같은 역할 State 도 같다(더 새 행은 다른 역할의 기록)
+      const latestAt = picked.src !== 'none' && !picked.keyed && !picked.sameRole && picked.at ? newestRecentAt(db, readProject, stateOrigin, picked.text) : null;
       const olderTag = latestAt && picked.at ? olderThanLatest(picked.at, latestAt) : null;
       const tail = [readProject !== project ? `routed project ${readProject}` : null, picked.via, picked.meta, olderTag].filter(Boolean).join(' · ');
       // L-74: 24 시간 넘게 낡았으면 글로 적는다 — 시각만 찍어 두면 읽는 쪽이 지금과 비교해야 한다
       const age = staleAge(picked.at, Date.now());
       const stale = age ? `\n⚠ **Stale** — this record is ${age}; it may be from an earlier, different block of work. Check the repo before acting on it.` : '';
       // T261222-f65633: 파일을 안 고친 뒤 세션은 State 를 덮지 않는다 — 24 시간 안쪽이라도 State 가 Recent 첫 줄보다 오래된 이유를 적는다
-      const newer = picked.src === 'none' || picked.keyed ? { idle: 0, other: 0, newest: null } : newerSessionCounts(db, readProject, stateOrigin, picked.at);
+      const newer = picked.src === 'none' || picked.keyed || picked.sameRole ? { idle: 0, other: 0, newest: null } : newerSessionCounts(db, readProject, stateOrigin, picked.at);
       const idleNote = newer.idle > 0 ? `\n⚠ newer sessions without file changes: ${newer.idle} — they ran after this record and did not overwrite it; see Recent Sessions for what ran since.` : '';
       // T261222-e67f07 (L-74 재발): 파일 변경 없는 행으로 설명되지 않는 더 새 기록이 있으면 State 는 다른 작업의 것일 수 있다
       //   같은 체크아웃 행에서 고른 State(L-76)는 그 체크아웃의 기록이 맞으니 뺀다
@@ -1004,6 +1055,8 @@ function renderFileEvidence(row: {
     const byCheckout = here !== null && hasEvidence;
     // T261222-83e2af: 작업 키가 있으면 같은 키 행을 앞으로(시간 순 유지) · 다른 키·키 없는 행엔 [other task] 꼬리표 — State 와 같은 규칙
     const keyScoped = stateKey !== null && hasEvidence;
+    // T261222-a68c50: 키가 없고 작업 역할이 있으면 같은 역할 행을 앞으로(시간 순 유지) · 다른 역할·역할 없는 행엔 [other automated task] 꼬리표 — State 와 같은 규칙
+    const roleScoped = !keyScoped && stateRoleEnv !== null && hasEvidence;
     // T261222-22ad07: Recent 같은 글 접기는 자동 실행(헤드리스 · ops-hub 작업 사본 cwd)에서만 — 대화 카드의 Recent 줄 모양(2.7.3 계약)은 그대로.
     // T261222-ddcefe: 같은 조건에서 같은 뜻 연속 행을 접은 **뒤** 3 묶음을 고른다 — 그래서 넉넉히 읽는다.
     const foldSame = isHeadless() || isTaskCheckout(here);
@@ -1016,7 +1069,7 @@ function renderFileEvidence(row: {
         AND last_work != 'Session started'
         AND last_work != ''
         AND length(last_work) > 15
-      ORDER BY timestamp DESC LIMIT ${byCheckout || keyScoped || foldSame ? 50 : 3}
+      ORDER BY timestamp DESC LIMIT ${byCheckout || keyScoped || roleScoped || foldSame ? 50 : 3}
     `).all(readProject) as Array<{
       id: number; last_work: string; next_tasks: string; issues: string; timestamp: string;
       user_intent?: string | null; modified_files?: string | null;
@@ -1028,8 +1081,10 @@ function renderFileEvidence(row: {
         ...recentRows.filter(r => rowCheckoutWithRoots(r.file_coverage, r.workspace_writes) !== here)]
       : recentRows;
     const sameKey = (r: { file_coverage?: string | null }) => rowTaskKey(r.file_coverage) === stateKey;
+    const sameRoleRow = (r: { user_intent?: string | null }) => rowRole(r.user_intent) === stateRoleEnv;
     const recentOrdered = keyScoped
       ? [...checkoutOrdered.filter(sameKey), ...checkoutOrdered.filter(r => !sameKey(r))]
+      : roleScoped ? [...checkoutOrdered.filter(sameRoleRow), ...checkoutOrdered.filter(r => !sameRoleRow(r))]
       : checkoutOrdered;
     // T261222-ddcefe: 바로 앞 행과 같은 뜻(similarWork)인 행은 그 연속의 첫 행에 묶는다 — 첫 행만 줄로 내고 끝에 「… (×N)」.
     //   행은 그대로(노출만) · 연속된 것만(사이에 다른 결론이 끼면 따로 센다).
@@ -1051,7 +1106,8 @@ function renderFileEvidence(row: {
       // ops-next (T261222-2d4fe2): task 출처면 머리 아래 같은 표시 — 이 목록은 다른 작업들의 기록이다
       // ops-next (T261222-225b9d): task 가 아닌 헤드리스(자동) 실행도 State 머리(「Record from another run」)와 같은 뜻을 여기 적는다 —
       //   표시가 State 에만 있으면 아래 목록 첫 줄이 이번 실행의 마지막 상태처럼 읽힌다. loop 는 기존 그대로(자기 기록을 이어 쓴다).
-      const recentNotes = [keyScoped ? `same task key first; others tagged [other task]` : null, thisOrigin === 'task' ? 'records of other tasks (not this one)'
+      const recentNotes = [keyScoped ? `same task key first; others tagged [other task]` : null,
+        roleScoped ? `same role (${stateRoleEnv}) first; others tagged [other automated task]` : null, thisOrigin === 'task' ? 'records of other tasks (not this one)'
         : thisOrigin !== 'loop' && isHeadless() ? 'records of other runs (headless/automated session — not this run)' : null,
         readProject !== project ? `routed project ${readProject}` : null, recentAge ? `⚠ newest record is ${recentAge}` : null].filter(Boolean);
       const sessionLines: string[] = ['## Recent Sessions', ...(recentNotes.length ? [`  _(${recentNotes.join(' · ')})_`] : [])];
@@ -1082,7 +1138,9 @@ function renderFileEvidence(row: {
           // T261222-e30ed3: 요청 첫 줄이 `역할: <role>` 인 행(자동 작업 프롬프트)은 역할을 적는다 — 같은 체크아웃이라도 다른 역할의 작업일 수 있다
           + (role ? ` [automated task · role ${role}]` : '')
           // T261222-83e2af: 작업 키가 다르거나 없는 행 — 이번 작업의 기록이 아니다
-          + (keyScoped && !sameKey(session) ? ' [other task]' : '');
+          + (keyScoped && !sameKey(session) ? ' [other task]' : '')
+          // T261222-a68c50: 이번 작업 역할과 다른 역할·역할 없는 행 — 이번 작업의 마지막 기록이 아니다
+          + (roleScoped && !sameRoleRow(session) ? ' [other automated task]' : '');
         // 2.7.3 (PB165-200): 그 행의 생성 출처 — 칸이 없는 옛 DB·NULL 은 via unknown
         sessionLines.push(`- [${session.timestamp?.slice(0, 10) || '?'}]${tag} ${work} _(${viaWithBasis(session.summary_source, session.summary_basis)})_`);
 
