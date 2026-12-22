@@ -350,7 +350,16 @@ function selectStateForCheckout(db: Database.Database, project: string, thisOrig
   const excluded = (why: string): PickedState => ({ text: 'none', blockers: null, via: null, src: 'none',
     meta: `no record of this task — ${why}; records of other automated tasks are excluded from this card; this task's prompt is the source of truth` });
   const autoTagged = (res: PickedState | null): PickedState | null => {
-    if (!automated || !res || res.src === 'none') return res;
+    if (!res || res.src === 'none') return res;
+    if (!automated) {
+      // T261222-ed650a (pbaudit #33 V2 2/10 FAIL): 신호(task·헤드리스) 없이 본체 cwd 에서 도는 자동 작업(pbaudit 등)은 사람 세션과
+      //   가를 수 없다 — 빼지는 않고(사람 세션 그대로), 역할이 적힌 자동 작업 프롬프트의 결론이면 꼬리표만 단다(워크트리 cwd 의 tagged 와 같은 뜻).
+      //   loop 는 기존 그대로.
+      const role = thisOrigin === 'loop' ? null : stateRole(db, project, res);
+      if (!role) return res;
+      const tag = `⚠ written by another automated task (role ${role}); not this session's last state — check the request before acting on it`;
+      return { ...res, meta: res.meta ? `${res.meta} · ${tag}` : tag };
+    }
     const from = stateCheckout(db, project, res);
     const role = stateRole(db, project, res);
     if (!isTaskCheckout(from) && !role) return res;
