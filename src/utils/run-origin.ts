@@ -111,3 +111,15 @@ export function readScope(env: NodeJS.ProcessEnv = process.env): string | null {
 export function originOf(raw: unknown): RunOrigin {
   return raw === 'loop' ? 'loop' : raw === 'task' ? 'task' : 'unknown';
 }
+
+/**
+ * T261222-d74730 (채점 #64 · Directives 노출 13/14): 이번 프로세스가 **자동 작업**인가 — 사람 Directives 를 싣지 않을 실행.
+ * session-start 훅 카드의 directiveSkip 과 같은 신호 묶음: 출처(loop·task · ops-hub 작업 사본 cwd 포함) · 헤드리스 ·
+ * 실행기 전용 작업 신호(PASSBATON_TASK_KEY · PASSBATON_SCOPE · PASSBATON_TASK_ROLE). 압축 복구 카드·MCP session_start·
+ * auto-context 는 readRunOrigin 만 보거나 아예 안 봐서, 헤드리스·작업 신호만 있는 자동 실행에 사람 지시가 실렸다.
+ * 신호 없는 사람 세션 = false(그대로).
+ */
+export function isAutomatedRun(env: NodeJS.ProcessEnv = process.env, cwd?: string | null): boolean {
+  return readRunOrigin(env, cwd) !== 'unknown' || isHeadless(env)
+    || readTaskKey(env) !== null || readScope(env) !== null || readTaskRole(env) !== null;
+}

@@ -5,6 +5,7 @@ import { db } from '../db/database.js';
 import { logger } from './logger.js';
 import { contextCache, makeContextKey, invalidateContext } from './cache.js';
 import { hotFileLabels } from './hot-files.js';
+import { isAutomatedRun } from './run-origin.js';
 
 // ===== 타입 정의 =====
 
@@ -133,7 +134,8 @@ async function loadContextFromDB(project: string): Promise<ProjectContext> {
 
   // Layer 4: 사용자 지시사항
   let directives: Array<{ directive: string; priority: string }> = [];
-  try {
+  // T261222-d74730 (채점 #64): 자동 작업(isAutomatedRun)에는 사람 세션 지시를 싣지 않는다 — session-start·MCP session_start 와 같은 계약.
+  if (!isAutomatedRun(process.env, process.cwd())) try {
     directives = db.prepare(`
       SELECT directive, priority FROM user_directives
       WHERE project = ? ORDER BY priority DESC, created_at DESC LIMIT 10

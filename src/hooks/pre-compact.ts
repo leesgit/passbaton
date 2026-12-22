@@ -13,7 +13,7 @@ import { isEnabled } from '../utils/config.js';
 import { detectWorkspaceRoot } from '../utils/workspace.js';
 import { revalidateDirective } from '../utils/directive.js';
 import { staleAge } from '../utils/db-age.js';
-import { readRunOrigin } from '../utils/run-origin.js';
+import { isAutomatedRun } from '../utils/run-origin.js';
 import { migrateSchema } from '../db/migrate.js';
 import { readTailLines } from '../utils/compact-id.js';
 import { snapshotHandover } from '../utils/handover.js';
@@ -200,8 +200,10 @@ async function main() {
     // 사용자 지시사항
     try {
       const nowMs = Date.now();
-      const automated = readRunOrigin(process.env, cwd) !== 'unknown';
-      const directives = (db.prepare(`
+      // T261222-d74730 (채점 #64): 자동 작업(출처·헤드리스·작업 신호 · session-start directiveSkip 과 같은 묶음)에는
+      //   사람 세션 지시를 아예 싣지 않는다 — 24 시간 안의 🔴 도 「MUST FOLLOW」 로 자동 작업에 실렸다. 그런 실행의 정본은 작업 프롬프트다.
+      const automated = isAutomatedRun(process.env, cwd);
+      const directives = automated ? [] : (db.prepare(`
         SELECT directive, priority, context, created_at FROM user_directives
         WHERE project = ?
         ORDER BY CASE priority WHEN 'high' THEN 3 WHEN 'normal' THEN 2 WHEN 'low' THEN 1 ELSE 0 END DESC,
@@ -213,9 +215,8 @@ async function main() {
         .map(d => ({ ...d, directive: revalidateDirective(d.directive, d.context) ?? '' }))
         .filter((d, i, all) => d.directive && all.findIndex(x => x.directive === d.directive) === i)
         // T261222-0b371d: 끝난 사람 세션의 한 번짜리 🔴 요청(「31게임」 등)이 loop 의 압축 복구 카드에 「MUST FOLLOW」 로 실렸다 —
-        //   loop·task(자동 실행)에는 24 시간 넘게 낡은 지시를 싣지 않는다. 사람 세션은 싣되 날짜·경과를 붙이고 🔴 를 뗀다.
+        //   사람 세션은 싣되 날짜·경과를 붙이고 🔴 를 뗀다(자동 실행은 위 automated 에서 통째로 뺐다 · T261222-d74730).
         .map(d => ({ ...d, age: staleAge(d.created_at, nowMs) }))
-        .filter(d => !(d.age && automated))
         .slice(0, 10);
 
       if (directives.length > 0) {

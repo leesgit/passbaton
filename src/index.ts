@@ -34,7 +34,7 @@ import { tokenizeQuery, buildFtsQuery } from './utils/tokenize.js';
 import { migrateSchema } from './db/migrate.js';
 import { buildResumeCard } from './utils/resume-card.js';
 import { staleAge } from './utils/db-age.js';
-import { readRunOrigin } from './utils/run-origin.js';
+import { isAutomatedRun } from './utils/run-origin.js';
 import { writeActiveContext } from './utils/active-context.js';
 import { resolveWorkspaceRoot } from './utils/workspace.js';
 import { hotFileLabels } from './utils/hot-files.js';
@@ -937,7 +937,8 @@ async function handleTool(name: string, args: Record<string, unknown>): Promise<
         // T261222-33e466: PASSBATON_ROLE=loop·task(자동 실행)에는 싣지 않는다 — session-start 훅 카드(loop-run·task-run)와 같은 계약.
         //   사람 세션의 🔴 지시가 자동 작업에 이번 작업처럼 보였다. 사람 세션(신호 없음)은 그대로.
         //   T261222-b6f902: ops-hub 작업 사본(.ops-wt/<작업>)에서 뜬 서버도 loop 로 본다(ROLE 미설정 시)
-        if (readRunOrigin(process.env, process.cwd()) === 'unknown') try {
+        //   T261222-d74730 (채점 #64): 헤드리스·작업 신호(PASSBATON_TASK_KEY·SCOPE·TASK_ROLE)만 있는 자동 실행도 뺀다(isAutomatedRun).
+        if (!isAutomatedRun(process.env, process.cwd())) try {
           directives = db.prepare(`
             SELECT directive, priority, created_at FROM user_directives
             WHERE project = ? ORDER BY priority DESC, created_at DESC LIMIT 10
