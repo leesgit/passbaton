@@ -1641,10 +1641,17 @@ function renderFileEvidence(row: {
         //   State 줄에 이미 뒤 기록 경고가 붙었으면·같은 글이면·이번 작업 묶음(같은 키·같은 역할) 밖의 줄이면 적지 않는다. 기록은 그대로 · 노출만.
         // T261222-166f12 (pbaudit #73 묶음 B 5/6): 첫 줄 글이 State 와 같아도 시각이 더 늦으면 다른(더 나중) 실행이다 — 같은 글 제외를 뺐다.
         //   같은 시각(State 가 바로 그 행)이면 아래 `<` 비교로 여전히 없음.
-        if (i === 0 && shownStateAt && session.timestamp && !stateHasNewerNote
-          && (!keyScoped || sameKey(session)) && (!roleScoped || sameRoleRow(session))
+        const otherGroupFirst = (keyScoped && !sameKey(session)) || (roleScoped && !sameRoleRow(session));
+        if (i === 0 && shownStateAt && session.timestamp && !stateHasNewerNote && !otherGroupFirst
           && dbTimeKey(shownStateAt) < dbTimeKey(session.timestamp)) {
           sessionLines.push(`  ⚠ newer than State above (State recorded ${dbTimeKey(shownStateAt).slice(0, 16)} DB time) — later turns did not overwrite State; this line is the latest record.`);
+        } else if (i === 0 && shownStateAt && session.timestamp && otherGroupFirst) {
+          // T261222-5e8c59 (L-74 보조 · 표본 7/7 State 06:58 ↔ Recent 16:0x): 키·역할 그룹 밖의 첫 줄이면 위 안내가 빠져
+          //   몇 시간 낡은 State 가 표시 없이 남았다 — 1 시간 넘게 이르면 차이만 한 줄로 적는다(그룹 판정·기록은 그대로 · 노출만)
+          const gapMs = Date.parse(`${dbTimeKey(session.timestamp).replace(' ', 'T')}Z`) - Date.parse(`${dbTimeKey(shownStateAt).replace(' ', 'T')}Z`);
+          if (Number.isFinite(gapMs) && gapMs > 3600000) {
+            sessionLines.push(`  ⚠ State above is ${Math.floor(gapMs / 3600000)}h older than this line (State recorded ${dbTimeKey(shownStateAt).slice(0, 16)} DB time) — this line is outside State's task group and did not replace it; check which record matches this request.`);
+          }
         }
 
         // ★ 상세(요청 → 한 일 → 커버리지 → 파일)는 **가장 최근 한 건에만** 붙인다.
