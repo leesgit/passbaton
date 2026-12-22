@@ -155,14 +155,15 @@ function setState(dbPath: string, text: string, at: string) {
 const stateLine = (out: string) => out.split(/\r?\n/).find(l => l.startsWith('📍')) ?? '';
 
 describe.skipIf(!built)('T261222-ca81e4 State 출처 작업 폴더 표시', () => {
-  it('④ State 가 다른 작업 폴더(T2 · 체크아웃 칸 없음) 기록이면 State 줄에 worktree T2 출처 표시', () => {
+  // T261222-d67d10: 자동 작업(ROLE=task)은 다른 작업 폴더 기록을 꼬리표로 싣지 않고 뺀다 — 출처(worktree T2)는 이유에 남긴다
+  it('④ State 가 다른 작업 폴더(T2 · 체크아웃 칸 없음) 기록이면 State none · 이유에 worktree T2 출처', () => {
     const { ws, wts, home, dbPath } = workspace();
     seed(dbPath, [{ work: OTHER, at: '2026-12-22 02:00:00', root: wts.T2 }]);
     setState(dbPath, OTHER, '2026-12-22 02:00:00');
     const line = stateLine(start(ws, home, wts.T1));
-    expect(line).toContain(OTHER);
-    expect(line).toContain('not from this checkout (worktree T1)');
-    expect(line).toContain('written in worktree T2');
+    expect(line).not.toContain(OTHER);
+    expect(line).toContain('no record from this checkout (worktree T1)');
+    expect(line).toContain('latest was from worktree T2');
   });
 
   it('⑤ State 가 같은 작업 폴더(T1) 기록이면 표시 없음', () => {

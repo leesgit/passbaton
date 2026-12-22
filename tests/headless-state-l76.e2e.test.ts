@@ -128,3 +128,39 @@ describe.skipIf(!built)('L-76 확장 헤드리스 State 표시', () => {
     expect(start(ws, home, proj, 'cli')).not.toContain(RECENT_NOTE);
   });
 });
+
+// T261222-d67d10 (pbaudit #22 V2·V4): 자동 실행 카드의 State 는 같은 작업 종류의 기록으로 한정 — 다른 작업 기록은 꼬리표 대신 뺀다
+describe.skipIf(!built)('T261222-d67d10 자동 실행 State 한정', () => {
+  const OTHER_WT = '다른 작업 사본 — 알림 묶음 전송 간격을 바꿨습니다';
+  const MANAGER = '새 작업은 만들지 않았습니다 — 백로그 우선순위만 정리했습니다';
+  function seedRows(dbPath: string, rows: Array<{ work: string; checkout?: string | null; intent?: string }>) {
+    const db = new Database(dbPath);
+    migrateSchema(db);
+    const ins = db.prepare(`INSERT INTO sessions (project, last_work, timestamp, run_origin, file_coverage, workspace_writes, modified_files, user_intent)
+      VALUES ('game', ?, '2026-12-22 03:00:00', 'unknown', ?, '[]', '["src/a.ts"]', ?)`);
+    for (const r of rows) ins.run(r.work, JSON.stringify(r.checkout === undefined ? { source: 'turn_scoped' } : { source: 'turn_scoped', checkout: r.checkout }), r.intent ?? null);
+    db.prepare("INSERT INTO active_context (project, current_state, updated_at) VALUES ('game', ?, '2026-12-22 03:00:00')").run(rows[rows.length - 1].work);
+    db.close();
+  }
+
+  it('워크트리 cwd + 헤드리스 + 다른 작업 사본 기록뿐 → State none(이유) · 그 글은 State 에 없음 · 대화는 기존 꼬리표', () => {
+    const { ws, wt, home, dbPath } = workspace();
+    seedRows(dbPath, [{ work: OTHER_WT, checkout: 'T261222-bbbbbb' }]);
+    const s = stateLine(start(ws, home, wt, 'sdk-cli'));
+    expect(s).not.toContain(OTHER_WT);
+    expect(s).toContain('none _(no record of this task');
+    expect(s).toContain('worktree T261222-bbbbbb (other task)');
+    const human = stateLine(start(ws, home, wt));
+    expect(human).toContain(OTHER_WT);
+    expect(human).toContain('⚠ not from this checkout (worktree T1) — written in worktree T261222-bbbbbb (other task)');
+  });
+
+  it('본체 cwd + 헤드리스 + 역할이 적힌 다른 자동 작업 기록 → State none(role 표시) · 대화는 그대로', () => {
+    const { ws, proj, home, dbPath } = workspace();
+    seedRows(dbPath, [{ work: MANAGER, checkout: null, intent: '# 역할: manager\n오늘의 우선순위' }]);
+    const s = stateLine(start(ws, home, proj, 'PASSBATON_HEADLESS=1'));
+    expect(s).not.toContain(MANAGER);
+    expect(s).toContain('another automated task (role manager)');
+    expect(stateLine(start(ws, home, proj))).toContain(MANAGER);
+  });
+});
