@@ -1217,19 +1217,24 @@ function renderFileEvidence(row: {
       // T261222-22ad07 (pbaudit 12-22 · Recent 같은 뜻 줄 5/6): 위 State 와 글이 똑같은 행·앞 행과 글이 똑같은 행은
       //   앞 48 자만 남기고 「같은 글」 이라고 적어 접는다 — 날짜·꼬리표·출처·상세는 그대로(행은 그대로 · 노출만). 정확히 같은 글(앞뒤 공백 제외)만 접는다.
       //   자동 실행(헤드리스 · ops-hub 작업 사본 cwd)에서만(foldSame — 위 쿼리 앞에서 정함).
-      const seenWork = new Set<string>();
+      // T261222-b2e31d (L-45 재발 · #61 표본 7/12): 똑같은 글뿐 아니라 거의 같은 글(similarWork — 위 연속 접기와 같은 판정)도
+      //   위 State·앞 줄과 견줘 앞 48 자만 남기고 「similar to …」 라고 적는다. 연속이 아니어도(사이에 다른 결론이 껴도) 줄인다.
+      //   줄·날짜·꼬리표·출처는 그대로 — 지우지 않고 줄이기만 한다(「같은 문구 ≠ 같은 의미」 · 행은 그대로 · 노출만).
+      const seenWork: string[] = [];
       for (const [i, session] of recentSessions.entries()) {
         // P1-3 (2026-08-10): 60자는 문장 중간을 잘라 요약이 무의미했다(실측 최근30일 326/376 절단, AVG 121.9자).
         // 140자로 확대 — 예산 초과 시 이 블록은 통째로 skip되는 구조라 오버플로 위험 없음.
         const workKey = session.last_work.trim();
         const sameAs = !foldSame ? null
           : shownStateText !== null && workKey === shownStateText ? 'same text as State above'
-          : seenWork.has(workKey) ? 'same text as an earlier line' : null;
+          : seenWork.includes(workKey) ? 'same text as an earlier line'
+          : shownStateText !== null && similarWork(workKey, shownStateText) ? 'similar to State above'
+          : seenWork.some(w => similarWork(workKey, w)) ? 'similar to an earlier line' : null;
         // 접을 때도 앞 48 자는 남긴다 — 어느 기록인지 알아볼 수 있게
         const work = (sameAs ? `${workKey.length > 48 ? workKey.slice(0, 48) + '…' : workKey} (${sameAs})`
           : session.last_work.length > 140 ? session.last_work.slice(0, 140) + '...' : session.last_work)
           + (runLen[i] > 1 ? ` … (×${runLen[i]})` : '');
-        seenWork.add(workKey);
+        seenWork.push(workKey);
         // L-76 후속: 본체 cwd 는 순서를 바꾸지 않고 워크트리에서 적힌 행에만 꼬리표(모름 출처는 그대로)
         // T261222-82718c: 체크아웃 칸이 없는 행은 파일 루트(.ops-wt/<작업 ID>)로 보충
         const rowCo = hasEvidence ? rowCheckoutWithRoots(session.file_coverage, session.workspace_writes) : undefined;

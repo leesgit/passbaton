@@ -251,6 +251,25 @@ describe.skipIf(!built)('T261222-03b10b 다른 작업 사본 행 표시', () => 
     expect(r.join('\n')).not.toContain(DUP[0]);
   });
 
+  // T261222-b2e31d (L-45 재발 · #61 표본 7/12): 연속이 아니어도 위 State 와 거의 같은 글이면 줄여 적는다(줄은 남긴다)
+  it('작업 사본 cwd: 사이에 다른 결론이 낀 거의 같은 글은 「similar to State above」 · 다른 결론은 그대로', () => {
+    const { ws, wt, home, dbPath } = workspace(ME);
+    const MID = '알림 묶음 전송 간격을 5분으로 바꿨습니다';
+    const NEAR = '이번 작업 사본에서 타일 캐시 만료 조건을 다시 고쳤습니다';
+    seed(dbPath, [
+      { work: MY_WORK, at: '2026-12-22 00:00:00', checkout: ME },
+      { work: NEAR, at: '2026-12-22 02:00:00', checkout: OTHER },
+      { work: MID, at: '2026-12-22 03:00:00', checkout: OTHER },
+    ], MY_WORK);
+    const r = recentLines(start(ws, home, wt));
+    expect(r).toHaveLength(3);
+    expect(r[0]).toContain('(same text as State above)');
+    expect(r[1]).toContain(MID);
+    expect(r[1]).not.toContain('similar to');
+    expect(r[2]).toContain(`${NEAR} (similar to State above)`);
+    expect(r[2]).toContain(`[other checkout: worktree ${OTHER} · other task]`);
+  });
+
   it('작업 ID 꼴이 아닌 워크트리 이름은 other task 라고 하지 않는다', () => {
     const { ws, wt, home, dbPath } = workspace(ME);
     seed(dbPath, [{ work: OTHER_WORK, at: '2026-12-22 02:00:00', checkout: 'feature-x' }], OTHER_WORK);
