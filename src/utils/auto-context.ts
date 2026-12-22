@@ -4,6 +4,7 @@
 import { db } from '../db/database.js';
 import { logger } from './logger.js';
 import { contextCache, makeContextKey, invalidateContext } from './cache.js';
+import { hotFileLabels } from './hot-files.js';
 
 // ===== 타입 정의 =====
 
@@ -383,7 +384,9 @@ export async function getCompactContext(project: string): Promise<string> {
 
   // Hot files
   if (context.hotPaths.length > 0) {
-    const files = context.hotPaths.slice(0, 5).map(h => `${h.filePath.split('/').pop()}(${h.accessCount}x)`).join(', ');
+    const top = context.hotPaths.slice(0, 5);
+    const labels = hotFileLabels(top.map(h => h.filePath));
+    const files = top.map((h, i) => `${labels[i]}(${h.accessCount}x)`).join(', ');
     lines.push(`**Hot Files**: ${files}`);
   }
 

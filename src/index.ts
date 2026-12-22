@@ -37,6 +37,7 @@ import { staleAge } from './utils/db-age.js';
 import { readRunOrigin } from './utils/run-origin.js';
 import { writeActiveContext } from './utils/active-context.js';
 import { resolveWorkspaceRoot } from './utils/workspace.js';
+import { hotFileLabels } from './utils/hot-files.js';
 
 // ===== CLI 인자 — 초기화보다 먼저 (2.8 · Astra reply-195 PB195-100 · 원장 B4) =====
 // 이 아래(WORKSPACE_ROOT 탐지 → `.claude/` 생성 → `new Database` → 스키마·이주)는 모듈 최상위에서 곧바로 돈다.
@@ -989,7 +990,9 @@ async function handleTool(name: string, args: Record<string, unknown>): Promise<
           }
 
           if (hotPaths.length > 0) {
-            lines.push(`**Hot Files**: ${hotPaths.slice(0, 5).map(h => `${h.file_path.split('/').pop()}(${h.access_count}x)`).join(', ')}`);
+            const topHot = hotPaths.slice(0, 5);
+            const hotLabels = hotFileLabels(topHot.map(h => h.file_path));
+            lines.push(`**Hot Files**: ${topHot.map((h, i) => `${hotLabels[i]}(${h.access_count}x)`).join(', ')}`);
           }
 
           return { content: [{ type: 'text', text: lines.join('\n') }] };
