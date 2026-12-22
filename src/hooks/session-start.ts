@@ -316,6 +316,20 @@ function intentLabel(intent: string | null | undefined): string | null {
 }
 
 /**
+ * T261222-4faa38: Recent `intent:` text for an auto-task prompt (starts with a role line) that has a `제목:` line —
+ * title first, then task ID and role. Null when there is no role line or no title (caller falls back to the raw prefix).
+ */
+function recentIntentText(intent: string | null | undefined): string | null {
+  const role = rowRole(intent);
+  if (!intent || !role) return null;
+  const rawTitle = /(?:^|\n|·)\s*[-*]?\s*제목\s*:\s*([^\r\n]+)/.exec(intent)?.[1]?.trim() ?? '';
+  if (!rawTitle) return null;
+  const title = rawTitle.length > 120 ? `${rawTitle.slice(0, 120)}…` : rawTitle;
+  const id = /작업\s*ID\s*:\s*(T\d{6}-[0-9a-f]{6})/i.exec(intent)?.[1] ?? null;
+  return [title, id ? `task ${id}` : null, `role ${role}`].filter(Boolean).join(' · ');
+}
+
+/**
  * T261222-18c8b0: 지시를 저장한 턴의 sessions 행 — user_directives 에는 세션 칸이 없다(스키마 그대로).
  * 저장 시각(created_at = 마지막으로 다시 말한 때) 뒤 12 시간 안의 행 중 **그 턴 요청(user_intent)에 지시 글이 든** 첫 행만 인정한다.
  * 글이 안 맞으면 null — 시각만으로 「이 세션」 이라고 추정하지 않는다.
@@ -1659,8 +1673,11 @@ function renderFileEvidence(row: {
         //   순서는 「무엇을 하려 했나 → 무엇을 했나 → 어디까지 봤나 → 어떤 파일」이다.
         if (i === 0 && hasEvidence) {
           if (session.user_intent) {
-            const intent = session.user_intent.length > 120
-              ? session.user_intent.slice(0, 120) + '...' : session.user_intent;
+            // T261222-4faa38: auto-task prompts all start with `# 역할: <role>`, so the first 120 chars
+            // made every row read "역할: manager". Prefer the `제목:` line (plus task ID) when present.
+            const intent = recentIntentText(session.user_intent)
+              ?? (session.user_intent.length > 120
+                ? session.user_intent.slice(0, 120) + '...' : session.user_intent);
             sessionLines.push(`  intent: ${intent}`);
           }
           sessionLines.push(...renderFileEvidence(session, 12, here));
