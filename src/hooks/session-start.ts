@@ -795,7 +795,12 @@ function loadContext(dbPath: string, project: string, source?: string, projectPa
       const laterNote = newestRecent && picked.at && dbTimeKey(picked.at) < dbTimeKey(newestRecent)
         ? `\n⚠ **Newer sessions exist** — newest Recent record ${dbTimeKey(newestRecent).slice(0, 16)} (DB time) is later than this State; this State is from an earlier turn. See Recent Sessions for what ran since.`
         : '';
-      const stateBlock = `${stateLabel}: ${picked.text}${tail ? ` _(${tail})_` : ''}${stale}${idleNote}${otherNote}${laterNote}` + (picked.blockers ? `\n🚧 **Blocker**: ${picked.blockers}` : '');
+      // T261222-991bbe (묶음 B 7/7): loop 카드 State 는 직전 자동 실행의 결론이다 — manager 반복 실행의 첫 답이 이 글을 그대로 옮기는 고착이 있었다.
+      //   라벨 아래 한 줄로 「직전 자동 실행 결론 · 다시 확인 필요」 를 적는다(📍/🚧 로 시작하지 않는 줄 · 기록은 그대로 · 노출만).
+      const recheckNote = loopLabel
+        ? '\n⚠ **Previous automated run\'s conclusion — re-check needed** — verify it against the repo and this run\'s request before relying on it; do not restate it as this run\'s answer.'
+        : '';
+      const stateBlock = `${stateLabel}: ${picked.text}${tail ? ` _(${tail})_` : ''}${recheckNote}${stale}${idleNote}${otherNote}${laterNote}` + (picked.blockers ? `\n🚧 **Blocker**: ${picked.blockers}` : '');
       const cost = estimateTokens(stateBlock);
       if (tokenBudget > cost) {
         lines.push(led.add('state', stateBlock, picked.src));

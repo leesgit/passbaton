@@ -146,7 +146,10 @@ describe.skipIf(!built)('PB156-100 대화 카드의 State — 확인된 loop 기
   it('현재 세션이 loop · active_context 가 비-loop 행과 연결 → origin unknown · 「이전 실행의 기록」 표시(표시 없는 State 금지)', () => {
     const { ws, proj, dbPath } = workspace();
     seed(dbPath, ROWS, { state: ROWS[1].work, at: '2026-10-23 02:00:01' });
-    expect(stateLines(start(ws, proj, 'loop'))).toEqual([
+    const out = start(ws, proj, 'loop');
+    // T261222-991bbe: loop 카드 State 아래 「직전 자동 실행 결론 · 다시 확인 필요」 한 줄
+    expect(out).toContain("\n⚠ **Previous automated run's conclusion — re-check needed** — verify it against the repo");
+    expect(stateLines(out)).toEqual([
       // T261222-e786c1: loop 카드는 loop 행(03:00~05:00)도 적격이다 — State(02:00:01)가 가장 새 행(05:00)보다 낡았다는 꼬리표
       // T261222-874043: loop 카드는 라벨에도 출처(다른 실행의 기록)를 적는다 — 역할·작업 사본 없는 행이라 「another run」
       `📍 **Record from another run** (automated session — written by an earlier run, not this run's own last state; this run's task prompt is the source of truth): ${ROWS[1].work} _(via unknown · recorded 2026-10-23 02:00 (DB time) · origin unknown · written by an earlier run, not this run's own last state · older than latest session (179m))_`,
@@ -175,6 +178,7 @@ describe.skipIf(!built)('PB156-100 대화 카드의 State — 확인된 loop 기
     expect(s[0]).toContain('recorded 2026-10-23 02:00 (DB time) · origin unknown · written by an earlier run');
     expect(s[0]).toContain('written by an automated task (role developer)');
     expect(s[0]).not.toMatch(/^📍 \*\*State\*\*/);
+    expect(out).toContain("⚠ **Previous automated run's conclusion — re-check needed**");
   });
 
   it('현재 세션이 loop · 어느 행과도 연결 안 된 active_context → origin unknown · 「이전 실행의 기록」 표시', () => {
