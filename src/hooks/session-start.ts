@@ -17,7 +17,7 @@ import { InjectLedger, sha12 } from '../utils/inject-ledger.js';
 import { traceResumeEvent } from '../utils/resume-event.js';
 import { readTailLines, matchCompaction } from '../utils/compact-id.js';
 import { handoverBeforeBoundary } from '../utils/handover.js';
-import { readRunOrigin, readTaskKey, readTaskId, readOpsTaskId, readTaskRole, readScope, isHeadless, type RunOrigin } from '../utils/run-origin.js';
+import { readRunOrigin, readTaskKey, readTaskId, readOpsTaskId, readTaskRole, readScope, isHeadless, isAutomatedRun, type RunOrigin } from '../utils/run-origin.js';
 import { viaWithBasis } from '../utils/summary-source.js';
 import { readRoutingDeclaration, releaseCommand, routedBlock, currentRoute, routeClearedBlock, isWorkspaceRootCwd, routeRowId, recordAttribution } from '../utils/routing.js';
 import { staleAge } from '../utils/db-age.js';
@@ -1143,10 +1143,22 @@ function loadContext(dbPath: string, project: string, source?: string, projectPa
       //   라벨 아래 한 줄로 「직전 자동 실행 결론 · 다시 확인 필요」 를 적는다(📍/🚧 로 시작하지 않는 줄 · 기록은 그대로 · 노출만).
       // T261222-a9c15a: 같은 범위 loop 기록도 직전 자동 실행의 결론이다(7f46eb 반복 고리) — 같은 줄을 단다
       // T261222-e69621: 다른 작업 사본에서 적힌 State(신호 없는 카드)도 같은 줄 — 첫 답이 그 결론을 이 세션의 상태로 복창하지 않게
-      const recheckNote = loopLabel || (picked.scoped && stateOrigin === 'loop') || unscopedOtherTask
+      // T261222-9497dd (L-74 재발 · 루트 cwd 자동 세션 7/14): manager·pbaudit 처럼 루트 cwd 에서 도는 자동 세션은 cwd 로 구별되지 않는다 —
+      //   표지(헤드리스·출처·작업 신호 환경변수 = isAutomatedRun · 또는 SessionStart 입력의 session_id 가 ops.db 작업에 있음)가 있으면
+      //   이 작업이 적은 기록(같은 세션 ID · 같은 작업 ID/키)이 아닌 State 에 「다른 작업의 마지막 기록」 줄을 단다.
+      //   라벨이 이미 다른 작업이라고 적은 경로(task 출처 · 다른 작업 사본)는 겹치지 않게 뺀다. 표지가 없으면 기존 그대로. 기록은 그대로 · 노출만.
+      const autoSession = isAutomatedRun(process.env, hookCwd || process.cwd()) || sessionOpsTaskId !== null;
+      const labelSaysOtherTask = stateOrigin === 'task' || Boolean(otherTaskFrom) || Boolean(unscopedOtherTask)
+        || (loopLabel?.includes('another automated task') ?? false);
+      // 같은 작업 사본(.ops-wt/<이 작업 ID>)에서 적힌 행 = 이 작업의 앞선 실행 — 「다른 작업」 이라고 쓰지 않는다
+      const sameTaskCheckout = isTaskCheckout(here) && fromThisCheckout;
+      const anotherTaskNote = autoSession && picked.src !== 'none' && !picked.own && !picked.keyed && !labelSaysOtherTask && !sameTaskCheckout
+        ? '\n⚠ **Last record of another task — not this task** — this automated session did not write it; this task\'s prompt is the source of truth.'
+        : '';
+      const recheckNote = loopLabel || (picked.scoped && stateOrigin === 'loop') || unscopedOtherTask || anotherTaskNote
         ? '\n⚠ **Previous automated run\'s conclusion — re-check needed** — verify it against the repo and this run\'s request before relying on it; do not restate it as this run\'s answer.'
         : '';
-      const stateBlock = `${stateLabel}: ${picked.text}${tail ? ` _(${tail})_` : ''}${recheckNote}${stale}${idleNote}${otherNote}${laterNote}` + (picked.blockers ? `\n🚧 **Blocker**: ${picked.blockers}` : '');
+      const stateBlock = `${stateLabel}: ${picked.text}${tail ? ` _(${tail})_` : ''}${anotherTaskNote}${recheckNote}${stale}${idleNote}${otherNote}${laterNote}` + (picked.blockers ? `\n🚧 **Blocker**: ${picked.blockers}` : '');
       const cost = estimateTokens(stateBlock);
       if (tokenBudget > cost) {
         lines.push(led.add('state', stateBlock, picked.src));
