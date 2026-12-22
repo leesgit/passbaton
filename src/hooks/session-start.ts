@@ -569,6 +569,29 @@ function loopRunTagged(db: Database.Database, project: string, thisOrigin: RunOr
   return { ...res, meta: res.meta ? `${res.meta} · ${tag}` : tag };
 }
 
+/**
+ * T261222-7f46eb (반복 고리 차단): 명시 loop 는 고른 State 가 **다른 loop 실행의 결론**(run_origin = loop 인 행)이면 글을 싣지 않는다 —
+ *   전엔 시각·꼬리표만 붙여 그대로 실어, 다음 loop 의 첫 답 머리가 직전 loop 결론을 되풀이했다(12-22 매니저 표본 4/5).
+ *   같은 세션 기록(own)·사람·모름 출처 기록은 그대로. 행은 그대로 · 노출만. run_origin 칸 없는 옛 DB 는 판별 못 하므로 그대로.
+ */
+function loopConclusionWithheld(db: Database.Database, project: string, thisOrigin: RunOrigin, res: PickedState | null): PickedState | null {
+  if (thisOrigin !== 'loop' || !res || res.src === 'none' || res.own) return res;
+  let fromLoop = false;
+  try {
+    const cols = new Set((db.prepare('PRAGMA table_info(sessions)').all() as Array<{ name: string }>).map(c => c.name));
+    if (!cols.has('run_origin')) return res;
+    const rows = (res.src?.startsWith('sessions:')
+      ? db.prepare('SELECT run_origin FROM sessions WHERE id = ?').all(Number(res.src.slice(9)))
+      : db.prepare('SELECT run_origin FROM sessions WHERE project = ? AND last_work = ?').all(project, res.text)) as Array<{ run_origin: string | null }>;
+    fromLoop = rows.some(r => r.run_origin === 'loop');
+  } catch {
+    return res;
+  }
+  if (!fromLoop) return res;
+  return { text: 'none (previous loop conclusion withheld)', blockers: null, via: null, src: 'none',
+    meta: `${res.at ? `latest record ${res.at.slice(0, 16)} (DB time) ` : ''}is the conclusion of an earlier loop run — not repeated here so loop runs do not echo each other; check the repo and this run's request instead` };
+}
+
 /** T261222-e30ed3: stateCheckout 과 같은 행을 찾아 그 행의 역할(rowRole) — 칸 없는 옛 DB·못 찾음 = null */
 function stateRole(db: Database.Database, project: string, base: PickedState): string | null {
   try {
@@ -712,8 +735,9 @@ function loadContext(dbPath: string, project: string, source?: string, projectPa
     // T261222-ceb3a1: loop 는 고른 기록이 다른 작업 사본·다른 자동 작업 것이면 꼬리표
     // T261222-83e2af: 작업 키(PASSBATON_TASK_KEY)가 있으면 같은 키 기록만 · 없으면 기존 그대로
     const stateKey = readTaskKey();
-    const picked = stateKey ? selectStateForTaskKey(db, readProject, stateKey) : loopRunTagged(db, readProject, stateOrigin, here,
-      selectStateForCheckout(db, readProject, stateOrigin, here, sessionId ?? null));
+    // T261222-7f46eb: loop 는 다른 loop 실행의 결론을 State 글로 싣지 않는다(반복 고리 차단)
+    const picked = stateKey ? selectStateForTaskKey(db, readProject, stateKey) : loopConclusionWithheld(db, readProject, stateOrigin, loopRunTagged(db, readProject, stateOrigin, here,
+      selectStateForCheckout(db, readProject, stateOrigin, here, sessionId ?? null)));
     if (picked) {
       // 카드가 있으면 State 는 「마지막으로 기록된 것」일 뿐이다 — 정본은 카드 쪽이다.
       // 컴팩션 직후라도 이 값은 마지막 Stop 이 적은 것이지 컴팩션이 만든 것이 아니다(2.6.1).
