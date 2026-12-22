@@ -190,6 +190,31 @@ describe.skipIf(!built)('L-76 State·Recent 체크아웃 소속', () => {
     expect(s).toContain(old);
     expect(s).not.toMatch(/checkout/);
   });
+
+  it('T261222-a17bd9: 본체 cwd · origin unknown State 의 최신 같은 글 행이 체크아웃 모름이어도 같은 글 행이 작업트리에서 적혔으면 「recorded in .ops-wt\\<작업 ID>」', () => {
+    const { ws, proj, home, dbPath } = workspace();
+    const work = '다른 작업 사본 결론 — 알림 묶음 전송 간격을 바꿨습니다';
+    seed(dbPath, [
+      { work, at: '2026-12-22 02:00:00', checkout: 'T261222-bbbbbb' },
+      { work, at: '2026-12-22 03:00:00', checkout: undefined },
+    ], work);
+    const s = stateLine(start(ws, home, proj));
+    expect(s).toContain(work);
+    expect(s).toContain('origin unknown · recorded in .ops-wt\\T261222-bbbbbb');
+  });
+
+  it('T261222-a17bd9: 같은 글 행이 본체·작업트리로 갈리면 추정하지 않는다(recorded in 없음)', () => {
+    const { ws, proj, home, dbPath } = workspace();
+    const work = '본체와 작업 사본에 같은 글 — 빌드 캐시 경로를 정리했습니다';
+    seed(dbPath, [
+      { work, at: '2026-12-22 01:00:00', checkout: null },
+      { work, at: '2026-12-22 02:00:00', checkout: 'T261222-bbbbbb' },
+      { work, at: '2026-12-22 03:00:00', checkout: undefined },
+    ], work);
+    const s = stateLine(start(ws, home, proj));
+    expect(s).toContain(work);
+    expect(s).not.toContain('recorded in');
+  });
 });
 
 // T261222-03b10b: .ops-wt/<작업 ID> 작업 사본끼리 — 다른 작업 사본 행에는 작업 ID(worktree 이름)와 'other task' 표시

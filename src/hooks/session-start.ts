@@ -425,6 +425,13 @@ function selectStateForCheckout(db: Database.Database, project: string, thisOrig
     const tag = `⚠ not from this checkout (${checkoutLabel(here)}) — written in ${checkoutLabel(from)}${isTaskCheckout(from) ? ' (other task)' : ''}${role ? ` by another automated task (role ${role})` : ''}; not this ${here === null ? 'checkout' : 'worktree'}'s last state`;
     return { ...base, meta: base.meta ? `${base.meta} · ${tag}` : tag };
   };
+  // T261222-a17bd9 (L-74 재발 · V2 원인 B): 출처 모름(origin unknown) State 의 기록 작업트리가 이 cwd 와 다르면 meta 에 적는다 —
+  //   체크아웃을 못 읽은 경로(from 이 문자열 아님)에서만 · loop 경로(T261222-abe0d7)는 건드리지 않는다. 기록은 그대로 · 노출만.
+  const recordedIn = (base: PickedState): PickedState => {
+    if (thisOrigin === 'loop' || !base.meta?.includes('origin unknown')) return base;
+    const wt = recordedWorktree(db, project, base);
+    return wt && wt !== here ? { ...base, meta: `${base.meta} · recorded in .ops-wt\\${wt}` } : base;
+  };
   // T261222-16dbef (L-74 재발 · pbaudit #28): 자동 실행(task·헤드리스)이 본체 cwd 에서 고른 행이 다른 작업 사본(작업 ID)이나
   //   역할이 적힌 자동 작업 프롬프트에서 왔으면 꼬리표 — 전엔 본체·모름 출처면 꼬리표 없이 실렸다.
   //   같은 판별 함수(isTaskCheckout · rowRole/stateRole)를 쓴다. 워크트리 cwd 는 아래 mine(같은 작업 ID) 우선 · tagged 가 처리한다.
@@ -475,7 +482,7 @@ function selectStateForCheckout(db: Database.Database, project: string, thisOrig
     const base = selectState(db, project, thisOrigin);
     if (!base || base.src === 'none') return base;
     const from = stateCheckout(db, project, base);
-    if (typeof from !== 'string') return autoTagged(base);
+    if (typeof from !== 'string') return autoTagged(recordedIn(base));
     // T261222-ca81e4: stateCheckout 과 같은 규칙(칸 없는 행은 파일 루트로) — 칸 없는 .ops-wt 행을 대체 후보로 다시 고르지 않게
     const notWorktree = rows.filter(r => typeof rowCheckoutWithRoots(r.file_coverage, r.workspace_writes) !== 'string');
     // selectState 와 같이 커버리지 없는 행(MCP session_end·옛 훅)은 일한 것으로 본다
@@ -496,7 +503,7 @@ function selectStateForCheckout(db: Database.Database, project: string, thisOrig
   const from = stateCheckout(db, project, base);
   // T261222-d67d10: 자동 실행 워크트리에 이 작업 사본의 기록이 없으면 **다른 워크트리(작업 사본)** 기록으로 채우지 않는다
   //   본체·체크아웃 모름 행은 다른 작업이라고 단정할 수 없으니 기존 꼬리표 그대로
-  return automated && typeof from === 'string' ? excluded(`no record from this checkout (${checkoutLabel(here)}); latest was from ${checkoutLabel(from)}${isTaskCheckout(from) ? ' (other task)' : ''}`) : tagged(base, from);
+  return automated && typeof from === 'string' ? excluded(`no record from this checkout (${checkoutLabel(here)}); latest was from ${checkoutLabel(from)}${isTaskCheckout(from) ? ' (other task)' : ''}`) : tagged(typeof from === 'string' ? base : recordedIn(base), from);
 }
 
 /**
@@ -773,6 +780,26 @@ function stateCheckout(db: Database.Database, project: string, base: PickedState
     ? db.prepare(`${sel} WHERE id = ?`).get(Number(base.src.slice(9)))
     : db.prepare(`${sel} WHERE project = ? AND last_work = ? ORDER BY timestamp DESC, id DESC LIMIT 1`).get(project, base.text)) as Row;
   return rowCheckoutWithRoots(r?.file_coverage, r?.workspace_writes);
+}
+
+/**
+ * T261222-a17bd9 (L-74 재발 · V2 원인 B): stateCheckout 은 active_context State 와 같은 글의 **가장 새 행 하나**만 본다 —
+ *   그 행이 체크아웃 칸 없는 행(MCP session_end 등)이면 같은 글의 Stop 훅 행이 작업트리에서 적혔어도 모름이 되어 State 가
+ *   「origin unknown」 만 달고 실렸다(다른 작업 결론인지 구분 불가). 같은 글 행 중 체크아웃이 읽히는 것이 **모두 같은 작업트리**면
+ *   그 이름. 본체(null)가 섞이거나 갈리면 undefined(추정하지 않는다). 읽기 전용 · 표시용.
+ */
+function recordedWorktree(db: Database.Database, project: string, base: PickedState): string | undefined {
+  if (base.src !== 'active_context') {
+    const c = stateCheckout(db, project, base);
+    return typeof c === 'string' ? c : undefined;
+  }
+  const cols = new Set((db.prepare('PRAGMA table_info(sessions)').all() as Array<{ name: string }>).map(c => c.name));
+  if (!cols.has('file_coverage')) return undefined;
+  const rows = db.prepare(`SELECT file_coverage${cols.has('workspace_writes') ? ', workspace_writes' : ''} FROM sessions WHERE project = ? AND last_work = ? ORDER BY timestamp DESC, id DESC LIMIT 50`)
+    .all(project, base.text) as Array<{ file_coverage: string | null; workspace_writes?: string | null }>;
+  const known = rows.map(r => rowCheckoutWithRoots(r.file_coverage, r.workspace_writes)).filter(c => c !== undefined);
+  const first = known[0];
+  return typeof first === 'string' && known.every(c => c === first) ? first : undefined;
 }
 
 /**
