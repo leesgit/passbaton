@@ -315,6 +315,37 @@ function selectStateForCheckout(db: Database.Database, project: string, thisOrig
   return tagged(base, stateCheckout(db, project, base));
 }
 
+/**
+ * T261222-f65633: State 시각보다 **새** sessions 행 중 파일을 고치지 않은 것의 수.
+ * Stop 훅은 일한 턴만 State 를 덮으므로(selectState 의 worked 와 같은 기준) manager·pbaudit·qa 처럼 파일을 안 고치는
+ * 세션이 연달아 돌면 State 가 Recent 첫 줄보다 오래된다 — 그 이유를 카드에 적기 위한 수.
+ * Recent 와 같은 글 거름 · 현재 출처가 loop 가 아니면 loop 행은 뺀다(Recent 와 같은 규칙). 커버리지 없는 행은 일한 것으로 본다.
+ */
+function newerIdleSessionCount(db: Database.Database, project: string, thisOrigin: RunOrigin, at: string | null | undefined): number {
+  if (!at) return 0;
+  const cols = new Set((db.prepare('PRAGMA table_info(sessions)').all() as Array<{ name: string }>).map(c => c.name));
+  if (!['file_coverage', 'workspace_writes', 'modified_files'].every(c => cols.has(c))) return 0;
+  const hideLoop = cols.has('run_origin') && thisOrigin !== 'loop';
+  const rows = db.prepare(`
+    SELECT file_coverage, workspace_writes, modified_files FROM sessions
+    WHERE project = ? AND timestamp > ?
+      ${hideLoop ? "AND COALESCE(run_origin, 'unknown') != 'loop'" : ''}
+      AND last_work NOT IN ('Session ended', 'Session work completed', 'Session started', '')
+      AND length(last_work) > 15
+  `).all(project, at) as Array<{ file_coverage: string | null; workspace_writes: string | null; modified_files: string | null }>;
+  const parse = <T>(raw: string | null | undefined, fallback: T): T => {
+    if (!raw) return fallback;
+    try { return JSON.parse(raw) as T; } catch { return fallback; }
+  };
+  return rows.filter(r => {
+    if (!r.file_coverage) return false;
+    const ws = parse<Array<{ written?: string[]; committed?: string[] }>>(r.workspace_writes, []);
+    if (ws.some(w => (w.written?.length ?? 0) > 0 || (w.committed?.length ?? 0) > 0)) return false;
+    const cov = parse<{ source?: string } | null>(r.file_coverage, null);
+    return !(cov?.source === 'turn_scoped' && parse<string[]>(r.modified_files, []).length > 0);
+  }).length;
+}
+
 /** L-76: selectState 가 고른 State 가 어느 체크아웃 행에서 왔나(rowCheckout 과 같은 값 규칙) */
 function stateCheckout(db: Database.Database, project: string, base: PickedState): string | null | undefined {
   if (base.src?.startsWith('sessions:')) {
@@ -466,7 +497,10 @@ function loadContext(dbPath: string, project: string, source?: string, projectPa
       // L-74: 24 시간 넘게 낡았으면 글로 적는다 — 시각만 찍어 두면 읽는 쪽이 지금과 비교해야 한다
       const age = staleAge(picked.at, Date.now());
       const stale = age ? `\n⚠ **Stale** — this record is ${age}; it may be from an earlier, different block of work. Check the repo before acting on it.` : '';
-      const stateBlock = `${stateLabel}: ${picked.text}${tail ? ` _(${tail})_` : ''}${stale}` + (picked.blockers ? `\n🚧 **Blocker**: ${picked.blockers}` : '');
+      // T261222-f65633: 파일을 안 고친 뒤 세션은 State 를 덮지 않는다 — 24 시간 안쪽이라도 State 가 Recent 첫 줄보다 오래된 이유를 적는다
+      const idle = picked.src === 'none' ? 0 : newerIdleSessionCount(db, readProject, stateOrigin, picked.at);
+      const idleNote = idle > 0 ? `\n⚠ newer sessions without file changes: ${idle} — they ran after this record and did not overwrite it; see Recent Sessions for what ran since.` : '';
+      const stateBlock = `${stateLabel}: ${picked.text}${tail ? ` _(${tail})_` : ''}${stale}${idleNote}` + (picked.blockers ? `\n🚧 **Blocker**: ${picked.blockers}` : '');
       const cost = estimateTokens(stateBlock);
       if (tokenBudget > cost) {
         lines.push(led.add('state', stateBlock, picked.src));
