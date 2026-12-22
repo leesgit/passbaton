@@ -28,6 +28,7 @@ afterEach(() => {
 
 // auto-task-card-sample 과 같은 문장 — 사람 세션 카드에 🔴 로 실리는 것이 그 시험으로 확인된 문장이다(revalidateDirective 통과)
 const DIRECTIVE = '외부 서버에 배포할 때는 먼저 백업을 만든다';
+const MEMORY = '점수판 저장은 로컬 파일 대신 DB 한 곳으로 모은다';
 const SIGNALS = ['PASSBATON_ROLE', 'PASSBATON_HEADLESS', 'PASSBATON_HEADLESS_AS_LOOP', 'CLAUDE_CODE_ENTRYPOINT',
   'PASSBATON_TASK_KEY', 'PASSBATON_SCOPE', 'PASSBATON_TASK_ROLE'];
 
@@ -48,6 +49,8 @@ function workspace(name: string) {
   db.prepare(`INSERT INTO sessions (project, last_work, timestamp, run_origin, file_coverage, workspace_writes, modified_files)
     VALUES ('game', '점수판을 고쳤습니다.', '2026-12-21 21:54:00', 'unknown', '{"source":"turn_scoped"}', '[]', '["src/a.ts"]')`).run();
   db.prepare("INSERT INTO user_directives (project, directive, priority, created_at) VALUES ('game', ?, 'high', datetime('now'))").run(DIRECTIVE);
+  // T261222-f896ba: loop 카드는 Key Memories 도 싣지 않는다(directiveSkip 같은 판별) — 사람 세션 대조용 기억 1개
+  db.prepare("INSERT INTO memories (content, memory_type, project, importance) VALUES (?, 'decision', 'game', 8)").run(MEMORY);
   db.close();
   return { ws, proj, wt, home };
 }
@@ -70,6 +73,8 @@ describe.skipIf(!built)('T261222-2812e2 자동 작업 카드 — Directives 없�
       expect(out, where).not.toContain('## Directives');
       expect(out, where).not.toContain(DIRECTIVE);
       expect(out, where).not.toContain('🔴');
+      expect(out, where).not.toContain('## Key Memories');
+      expect(out, where).not.toContain(MEMORY);
     }
   });
 
@@ -96,6 +101,7 @@ describe.skipIf(!built)('T261222-2812e2 자동 작업 카드 — Directives 없�
       const out = card(where, name);
       expect(out, `${where}/${name}`).toContain('## Directives');
       expect(out, `${where}/${name}`).toContain(`🔴 ${DIRECTIVE}`);
+      expect(out, `${where}/${name}`).toContain(MEMORY);
     }
   });
 });
