@@ -140,7 +140,17 @@ const CARD_CHARS = clampCardChars(process.env.PASSBATON_CARD_CHARS, 3200);
 // T261222-83e2af: keyed = 같은 작업 키(PASSBATON_TASK_KEY)로 적힌 기록
 // T261222-a68c50: sameRole = 이번 작업 역할(PASSBATON_TASK_ROLE)과 같은 역할로 적힌 기록
 // T261222-a9c15a: scoped = 같은 실행 범위(PASSBATON_SCOPE)로 적힌 기록
-type PickedState = { text: string; blockers: string | null; meta: string | null; via: string | null; src?: string; at?: string | null; own?: boolean; keyed?: boolean; sameRole?: boolean; scoped?: boolean };
+// T261222-f85207: newerIdle = 키·범위·역할로 고른 State 보다 새 **같은 그룹** 행 중 파일 변경 없는 것의 수(그 행들은 State 를 덮지 않았다)
+type PickedState = { text: string; blockers: string | null; meta: string | null; via: string | null; src?: string; at?: string | null; own?: boolean; keyed?: boolean; sameRole?: boolean; scoped?: boolean; newerIdle?: number };
+
+/**
+ * T261222-f85207 (pbaudit #74 · V2 10/10): 같은 그룹 행(최신순)에서 고른 행보다 앞(더 새)에 있는 행 수 —
+ *   find(worked) 로 골랐으니 앞 행은 모두 파일 변경 없는 행이다. State 와 같은 글의 행(같은 Stop 의 중복)은 세지 않는다.
+ */
+function countNewerIdle(mine: ReadonlyArray<{ last_work: string }>, row: { last_work: string }): number {
+  const at = mine.indexOf(row);
+  return at <= 0 ? 0 : mine.slice(0, at).filter(r => r.last_work !== row.last_work).length;
+}
 function selectState(db: Database.Database, project: string, thisOrigin: RunOrigin): PickedState | null {
   const activeCols = new Set((db.prepare('PRAGMA table_info(active_context)').all() as Array<{ name: string }>).map(c => c.name));
   const active = db.prepare(`SELECT current_state, blockers, updated_at${activeCols.has('state_source') ? ', state_source' : ''}${activeCols.has('state_basis') ? ', state_basis' : ''} FROM active_context WHERE project = ?`).get(project) as
@@ -526,7 +536,7 @@ function selectStateForTaskKey(db: Database.Database, project: string, key: stri
   const blockers = row.issues && row.issues.trim() !== '' && parse<unknown>(row.issues, undefined) === undefined ? row.issues : null;
   const when = row.timestamp ? `recorded ${row.timestamp.slice(0, 16)} (DB time)` : 'recorded ?';
   return { text: row.last_work, blockers, meta: `${when} · same task key (${key}) · written earlier by this task`,
-    via: viaWithBasis(row.summary_source, row.summary_basis), src: `sessions:${row.id}`, at: row.timestamp, keyed: true };
+    via: viaWithBasis(row.summary_source, row.summary_basis), src: `sessions:${row.id}`, at: row.timestamp, keyed: true, newerIdle: countNewerIdle(mine, row) };
 }
 
 /** T261222-80fe73: 행의 파일 루트(workspace_writes[].root) 중 하나라도 다른 작업 사본(.ops-wt/<작업 ID 꼴 · ≠ taskId>)이면 true. 못 읽음 = false */
@@ -633,7 +643,7 @@ function selectStateForScope(db: Database.Database, project: string, scope: stri
   const blockers = row.issues && row.issues.trim() !== '' && parse<unknown>(row.issues, undefined) === undefined ? row.issues : null;
   const when = row.timestamp ? `recorded ${row.timestamp.slice(0, 16)} (DB time)` : 'recorded ?';
   return { text: row.last_work, blockers, meta: `${when} · same run scope (${scope}) · written by an earlier run of this scope`,
-    via: viaWithBasis(row.summary_source, row.summary_basis), src: `sessions:${row.id}`, at: row.timestamp, scoped: true };
+    via: viaWithBasis(row.summary_source, row.summary_basis), src: `sessions:${row.id}`, at: row.timestamp, scoped: true, newerIdle: countNewerIdle(mine, row) };
 }
 
 /**
@@ -676,7 +686,7 @@ function selectStateForTaskRole(db: Database.Database, project: string, role: st
   const blockers = row.issues && row.issues.trim() !== '' && parse<unknown>(row.issues, undefined) === undefined ? row.issues : null;
   const when = row.timestamp ? `recorded ${row.timestamp.slice(0, 16)} (DB time)` : 'recorded ?';
   return { text: row.last_work, blockers, meta: `${when} · same role (${role}) · may be another task of the same role`,
-    via: viaWithBasis(row.summary_source, row.summary_basis), src: `sessions:${row.id}`, at: row.timestamp, sameRole: true };
+    via: viaWithBasis(row.summary_source, row.summary_basis), src: `sessions:${row.id}`, at: row.timestamp, sameRole: true, newerIdle: countNewerIdle(mine, row) };
 }
 
 /**
@@ -1113,7 +1123,11 @@ function loadContext(dbPath: string, project: string, source?: string, projectPa
       const age = staleAge(picked.at, Date.now());
       const stale = age ? `\n⚠ **Stale** — this record is ${age}; it may be from an earlier, different block of work. Check the repo before acting on it.` : '';
       // T261222-f65633: 파일을 안 고친 뒤 세션은 State 를 덮지 않는다 — 24 시간 안쪽이라도 State 가 Recent 첫 줄보다 오래된 이유를 적는다
-      const newer = picked.src === 'none' || picked.keyed || picked.sameRole || picked.scoped ? { idle: 0, other: 0, newest: null } : newerSessionCounts(db, readProject, stateOrigin, picked.at);
+      // T261222-f85207 (pbaudit #74): 키·범위·역할 State 는 다른 그룹 행과 비교하지 않되, **같은 그룹**의 파일 변경 없는 뒤 행 수는 적는다
+      //   (전엔 이 경로가 통째로 0 이라 읽기만 한 같은 범위 세션이 이어져도 오래된 State 가 경고 없이 「마지막 상태」 로 보였다)
+      const newer = picked.src === 'none' ? { idle: 0, other: 0, newest: null }
+        : picked.keyed || picked.sameRole || picked.scoped ? { idle: picked.newerIdle ?? 0, other: 0, newest: null }
+        : newerSessionCounts(db, readProject, stateOrigin, picked.at);
       const idleNote = newer.idle > 0 ? `\n⚠ newer sessions without file changes: ${newer.idle} — they ran after this record and did not overwrite it; see Recent Sessions for what ran since.` : '';
       // T261222-e67f07 (L-74 재발): 파일 변경 없는 행으로 설명되지 않는 더 새 기록이 있으면 State 는 다른 작업의 것일 수 있다
       //   같은 체크아웃 행에서 고른 State(L-76)는 그 체크아웃의 기록이 맞으니 뺀다
