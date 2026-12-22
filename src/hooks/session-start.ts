@@ -1308,10 +1308,14 @@ function renderFileEvidence(row: {
     // T261222-dc1b2a: PASSBATON_ROLE=task(독립 자동 작업)도 같다 — 실행기가 sdk-* 진입점·PASSBATON_HEADLESS 를 안 넘겨도 빠지게.
     // T261222-2812e2 (pbaudit #31 V4 12/12 FAIL): ROLE=loop · cwd 가 ops-hub 작업 사본(.ops-wt/<작업 ID>)이어도 같다 —
     //   헤드리스·task 신호 없이 도는 자동 작업에 이미 끝난 사람 세션 🔴 지시가 실렸다. 사람 세션(신호 없음 · 본체·사람 워크트리)은 그대로.
+    // T261222-aaa496 (원인 B): 실행기가 작업 신호(PASSBATON_TASK_KEY · PASSBATON_SCOPE · PASSBATON_TASK_ROLE)만 넘기고
+    //   헤드리스·ROLE·작업 사본 신호가 없는 자동 작업 세션(본체 cwd)에도 오래된 사람 지시가 실렸다 — 그 신호도 자동 작업으로 본다.
+    //   사람이 이 변수를 넣는 경우는 없다(실행기 전용 계약 · run-origin.ts). 신호 없는 사람 세션은 그대로.
     const directiveSkip = isHeadless() ? 'headless-run'
       : runOrigin === 'task' ? 'task-run'
       : runOrigin === 'loop' ? 'loop-run'
       : isTaskCheckout(here) ? 'task-checkout'
+      : stateKey || stateScope || stateRoleEnv ? 'task-signal'
       : null;
     if (directiveSkip) {
       led.omit('directives', directiveSkip);

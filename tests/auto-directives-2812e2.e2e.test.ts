@@ -28,7 +28,8 @@ afterEach(() => {
 
 // auto-task-card-sample 과 같은 문장 — 사람 세션 카드에 🔴 로 실리는 것이 그 시험으로 확인된 문장이다(revalidateDirective 통과)
 const DIRECTIVE = '외부 서버에 배포할 때는 먼저 백업을 만든다';
-const SIGNALS = ['PASSBATON_ROLE', 'PASSBATON_HEADLESS', 'PASSBATON_HEADLESS_AS_LOOP', 'CLAUDE_CODE_ENTRYPOINT'];
+const SIGNALS = ['PASSBATON_ROLE', 'PASSBATON_HEADLESS', 'PASSBATON_HEADLESS_AS_LOOP', 'CLAUDE_CODE_ENTRYPOINT',
+  'PASSBATON_TASK_KEY', 'PASSBATON_SCOPE', 'PASSBATON_TASK_ROLE'];
 
 /** ws/apps/game = 본체 레포 · ws/apps/game/.ops-wt/<name> = 워크트리. 새 high 지시 1개. */
 function workspace(name: string) {
@@ -77,6 +78,17 @@ describe.skipIf(!built)('T261222-2812e2 자동 작업 카드 — Directives 없�
     expect(out).not.toContain('## Directives');
     expect(out).not.toContain(DIRECTIVE);
     expect(out).not.toContain('🔴');
+  });
+
+  // T261222-aaa496 (원인 B): 본체 cwd · 헤드리스·ROLE 신호 없이 작업 신호만 있는 자동 작업 세션
+  it('작업 신호(TASK_KEY · SCOPE · TASK_ROLE)만 있는 본체 cwd 세션: Directives 절 없음 · 🔴 없음', () => {
+    for (const signal of [{ PASSBATON_TASK_KEY: 'T261222-abcdef' }, { PASSBATON_SCOPE: 'pbaudit' }, { PASSBATON_TASK_ROLE: 'developer' }]) {
+      const out = card('main', 'feature-x', signal);
+      const label = Object.keys(signal)[0];
+      expect(out, label).not.toContain('## Directives');
+      expect(out, label).not.toContain(DIRECTIVE);
+      expect(out, label).not.toContain('🔴');
+    }
   });
 
   it('사람 세션: 본체 cwd · 사람 워크트리 이름이면 🔴 Directives 그대로', () => {
