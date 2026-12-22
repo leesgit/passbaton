@@ -1561,8 +1561,12 @@ function renderFileEvidence(row: {
     //   원인: SessionStart가 reference 타입 미포함 + project filter가 NULL 거름
     // T261222-aa1c1e (pbaudit #66 · 12/14): ops-hub 작업 세션(작업 ID 환경변수 · 작업 사본 cwd)에는 싣지 않는다 —
     //   사람 세션에서 쌓인 다른 작업의 기억이 작업 카드에 실렸다. 정본은 작업 프롬프트. 신호 없는 사람 세션은 그대로.
+    // T261222-b6a886 (본체 표본 10/10 · 다른 프로젝트 기억 5 줄): 작업 ID 가 없어도 Directives 와 같은 자동 작업 신호
+    //   (헤드리스 · ROLE=task/loop · 작업 사본 · 작업 신호)면 싣지 않는다. 신호 없는 사람 세션은 그대로.
     if (opsTaskId) {
       led.omit('memories', 'task-checkout', opsTaskId);
+    } else if (directiveSkip) {
+      led.omit('memories', directiveSkip);
     } else if (tokenBudget > 80) try {
       const memories = db.prepare(`
         SELECT content, memory_type, importance, created_at, access_count FROM memories
@@ -1648,7 +1652,11 @@ function renderFileEvidence(row: {
     // [Priority 5.6] Hot-path pre-warm — surface the files you most often touch in THIS
     // project, ranked by real access_count. hot_paths is written on every tool use but was
     // never read back until now. (hotPathPrewarm)
-    try {
+    // T261222-b6a886: 자동 작업 세션(Directives 와 같은 판별)에는 싣지 않는다 — hot_paths 는 프로젝트 전체 누적이라
+    //   다른 앱·다른 작업의 파일(page.tsx · index.html 등)이 작업 카드에 실렸다. 사람 세션은 그대로.
+    if (directiveSkip) {
+      led.omit('hot-files', directiveSkip);
+    } else try {
       if (isEnabled('hotPathPrewarm', workspaceRoot) && tokenBudget > 20) {
         const hot = db.prepare(
           `SELECT file_path, access_count FROM hot_paths
