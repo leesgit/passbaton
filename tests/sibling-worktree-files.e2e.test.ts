@@ -104,3 +104,45 @@ describe.skipIf(!built)('T261222-82718c 형제 워크트리 files·Recent 표시
     expect(out).not.toContain('[other checkout');
   });
 });
+
+// T261222-ca81e4 (L-74 하위): State 도 Recent·files 와 같은 규칙 — 칸 없는 행은 파일 루트(.ops-wt/<작업 ID>)로 출처를 본다
+function setState(dbPath: string, text: string, at: string) {
+  const db = new Database(dbPath);
+  db.prepare('INSERT INTO active_context (project, current_state, updated_at) VALUES (?, ?, ?)').run('game', text, at);
+  db.close();
+}
+const stateLine = (out: string) => out.split(/\r?\n/).find(l => l.startsWith('📍')) ?? '';
+
+describe.skipIf(!built)('T261222-ca81e4 State 출처 작업 폴더 표시', () => {
+  it('④ State 가 다른 작업 폴더(T2 · 체크아웃 칸 없음) 기록이면 State 줄에 worktree T2 출처 표시', () => {
+    const { ws, wts, home, dbPath } = workspace();
+    seed(dbPath, [{ work: OTHER, at: '2026-12-22 02:00:00', root: wts.T2 }]);
+    setState(dbPath, OTHER, '2026-12-22 02:00:00');
+    const line = stateLine(start(ws, home, wts.T1));
+    expect(line).toContain(OTHER);
+    expect(line).toContain('not from this checkout (worktree T1)');
+    expect(line).toContain('written in worktree T2');
+  });
+
+  it('⑤ State 가 같은 작업 폴더(T1) 기록이면 표시 없음', () => {
+    const { ws, wts, home, dbPath } = workspace();
+    seed(dbPath, [{ work: MINE, at: '2026-12-22 02:00:00', root: wts.T1 }]);
+    setState(dbPath, MINE, '2026-12-22 02:00:00');
+    const line = stateLine(start(ws, home, wts.T1));
+    expect(line).toContain(MINE);
+    expect(line).not.toContain('not from this checkout');
+  });
+
+  it('⑥ .ops-wt 가 아닌 본체 cwd · 본체 기록이면 표시 없음', () => {
+    const { ws, home, dbPath } = workspace();
+    const proj = path.join(ws, 'apps', 'game');
+    seed(dbPath, [{ work: MINE, at: '2026-12-22 02:00:00', checkout: null, root: proj }]);
+    setState(dbPath, MINE, '2026-12-22 02:00:00');
+    const out = start(ws, home, proj);
+    const line = stateLine(out);
+    expect(line).toContain(MINE);
+    expect(line).not.toContain('not from this checkout');
+    expect(out).not.toContain('other worktree');
+    expect(out).not.toContain('[other checkout');
+  });
+});

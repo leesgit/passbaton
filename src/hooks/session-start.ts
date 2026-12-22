@@ -331,10 +331,11 @@ function selectStateForCheckout(db: Database.Database, project: string, thisOrig
     if (!base || base.src === 'none') return base;
     const from = stateCheckout(db, project, base);
     if (typeof from !== 'string') return base;
-    const notWorktree = rows.filter(r => typeof rowCheckout(r.file_coverage) !== 'string');
+    // T261222-ca81e4: stateCheckout 과 같은 규칙(칸 없는 행은 파일 루트로) — 칸 없는 .ops-wt 행을 대체 후보로 다시 고르지 않게
+    const notWorktree = rows.filter(r => typeof rowCheckoutWithRoots(r.file_coverage, r.workspace_writes) !== 'string');
     // selectState 와 같이 커버리지 없는 행(MCP session_end·옛 훅)은 일한 것으로 본다
     const row = notWorktree.find(r => !r.file_coverage || worked(r));
-    return row ? pick(row, `${checkoutLabel(rowCheckout(row.file_coverage))} · newer worktree records excluded (latest was from ${checkoutLabel(from)})`) : tagged(base, from);
+    return row ? pick(row, `${checkoutLabel(rowCheckoutWithRoots(row.file_coverage, row.workspace_writes))} · newer worktree records excluded (latest was from ${checkoutLabel(from)})`) : tagged(base, from);
   }
 
   // T261222-c352fc: 칸 없는 행도 파일 루트가 모두 이 워크트리(.ops-wt/<작업 ID>)면 이 작업의 기록으로 본다
@@ -384,15 +385,19 @@ function newerSessionCounts(db: Database.Database, project: string, thisOrigin: 
   return { idle, other: rows.length - idle, newest };
 }
 
-/** L-76: selectState 가 고른 State 가 어느 체크아웃 행에서 왔나(rowCheckout 과 같은 값 규칙) */
+/**
+ * L-76: selectState 가 고른 State 가 어느 체크아웃 행에서 왔나(rowCheckout 과 같은 값 규칙)
+ * T261222-ca81e4 (L-74 하위): 체크아웃 칸 없는 행은 파일 루트(.ops-wt/<작업 ID>)로 보충 — Recent·files 와 같은 규칙(rowCheckoutWithRoots).
+ *   전엔 칸 없는 다른 작업 폴더 행이 「checkout unknown」 이 되어 본체 cwd 에선 표시 없이, 워크트리 cwd 에선 출처 없이 실렸다.
+ */
 function stateCheckout(db: Database.Database, project: string, base: PickedState): string | null | undefined {
-  if (base.src?.startsWith('sessions:')) {
-    const r = db.prepare('SELECT file_coverage FROM sessions WHERE id = ?').get(Number(base.src.slice(9))) as { file_coverage: string | null } | undefined;
-    return rowCheckout(r?.file_coverage);
-  }
-  const r = db.prepare('SELECT file_coverage FROM sessions WHERE project = ? AND last_work = ? ORDER BY timestamp DESC, id DESC LIMIT 1')
-    .get(project, base.text) as { file_coverage: string | null } | undefined;
-  return rowCheckout(r?.file_coverage);
+  const cols = new Set((db.prepare('PRAGMA table_info(sessions)').all() as Array<{ name: string }>).map(c => c.name));
+  const sel = `SELECT file_coverage${cols.has('workspace_writes') ? ', workspace_writes' : ''} FROM sessions`;
+  type Row = { file_coverage: string | null; workspace_writes?: string | null } | undefined;
+  const r = (base.src?.startsWith('sessions:')
+    ? db.prepare(`${sel} WHERE id = ?`).get(Number(base.src.slice(9)))
+    : db.prepare(`${sel} WHERE project = ? AND last_work = ? ORDER BY timestamp DESC, id DESC LIMIT 1`).get(project, base.text)) as Row;
+  return rowCheckoutWithRoots(r?.file_coverage, r?.workspace_writes);
 }
 
 // 2.8 (PB170-100 N3): 카드 조각의 원천 식별 — 원천마다 경로@sha1(못 읽었으면 결과)
