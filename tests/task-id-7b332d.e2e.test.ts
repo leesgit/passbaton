@@ -158,6 +158,42 @@ describe.skipIf(!built)('T261222-7b332d 작업 ID 로 State·Recent 한정', () 
     expect(out).not.toContain(LEAK);
   });
 
+  // T261222-f1e809 (L-74 재발 · 14/14): f1e809 세션 카드가 677a75 결론을 State·Recent 로 받음 — 그 행은 checkout·taskId 칸 없이
+  //   파일 루트만 Windows 경로 `…\.ops-wt\T261222-677a75` 였다. 칸 없는 행도 파일 루트로 다른 작업이면 빼고 State = none.
+  const insRootOnly = (db: Database.Database, text: string, at: string, root: string) => {
+    db.prepare(`INSERT INTO sessions (project, last_work, timestamp, file_coverage, workspace_writes, modified_files, user_intent)
+      VALUES ('game', ?, ?, ?, ?, '["src/hooks/session-start.ts"]', '역할: developer')`)
+      .run(text, at, JSON.stringify({ source: 'turn_scoped' }),
+        JSON.stringify([{ root, written: ['src/hooks/session-start.ts'] }]));
+  };
+  const LEAK_WIN = '677a75 결론: Recent intent 줄이 작업 ID·제목 한 줄로 저장됩니다';
+
+  it('신호 없음 · 작업 사본 cwd: 칸 없이 파일 루트(Windows 경로)만 다른 작업 사본인 최신 행 → State = none · Recent 에도 없음', () => {
+    const out = card(undefined, { name: 'T261222-cccccc', signals: {} }, db => {
+      insRootOnly(db, LEAK_WIN, '2026-12-22 05:38:00', 'C:\\Users\\u\\GitHub\\ws\\.ops-wt\\T261222-677a75');
+    });
+    expect(stateLine(out)).toMatch(/: none\b/);
+    expect(stateLine(out)).toContain('no record of this task (T261222-cccccc)');
+    expect(out).not.toContain(LEAK_WIN);
+    expect(recentLines(out)).toEqual([]);
+    expect(out).not.toContain(OTHER);
+    expect(out).not.toContain(MINE);
+  });
+
+  it('신호 없음 · 작업 사본 cwd: 칸 없이 파일 루트만 이 작업 사본인 행은 이 작업 기록 · 다른 작업 사본 행은 뺀다', () => {
+    const MINE_ROOT = 'f1e809 수정: 파일 루트로만 이 작업 사본임을 아는 기록입니다';
+    const out = card(undefined, { name: 'T261222-aaaaaa', signals: {} }, db => {
+      insRootOnly(db, MINE_ROOT, '2026-12-22 02:00:00', 'C:\\Users\\u\\GitHub\\ws\\.ops-wt\\T261222-aaaaaa');
+      insRootOnly(db, LEAK_WIN, '2026-12-22 05:38:00', 'C:\\Users\\u\\GitHub\\ws\\.ops-wt\\T261222-677a75');
+    });
+    expect(stateLine(out)).toContain(MINE_ROOT);
+    expect(stateLine(out)).toContain('same task ID (T261222-aaaaaa)');
+    expect(out).not.toContain(LEAK_WIN);
+    expect(out).not.toContain(OTHER);
+    const recent = recentLines(out);
+    expect(recent.some(l => l.includes(LEAK_WIN))).toBe(false);
+  });
+
   it('환경변수 없음 · 다른 작업 사본 cwd + 헤드리스: State = none · 다른 작업 결론 없음', () => {
     const out = card(undefined, { name: 'T261222-cccccc', signals: { CLAUDE_CODE_ENTRYPOINT: 'sdk-cli' } });
     expect(stateLine(out)).toMatch(/: none\b/);
