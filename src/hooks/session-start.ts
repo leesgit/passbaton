@@ -944,11 +944,23 @@ function loadContext(dbPath: string, project: string, source?: string, projectPa
       //   기록 쪽 사실(역할이 적힌 요청)이라 사람 세션에서도 맞는 말이다. 역할 없는 기록(사람 세션)은 기존 라벨 그대로. 기록은 그대로 · 노출만.
       const otherTaskRole = stateOrigin === 'unknown' && !isHeadless() && !stateKey && !stateScope && !stateRoleEnv && picked.src !== 'none' && !picked.own && !picked.keyed
         ? stateRole(db, readProject, picked) : null;
+      // T261222-2bc815 (L-74 재발 · 3/14): 같은 범위·같은 역할로 고른 State 라도 다른 작업 사본(.ops-wt/<다른 작업 ID>)에서 적혔으면
+      //   다른 자동 작업의 기록이다 — 전엔 「Earlier state of scope/role」 라벨로 꼬리표 없이 실렸다. 라벨·meta 에 그렇게 적는다(기록은 그대로 · 노출만).
+      //   본체·모름 출처는 다른 작업이라고 단정하지 않는다(기존 그대로).
+      let otherTaskFrom: string | null = null;
+      if ((picked.scoped || picked.sameRole) && picked.src !== 'none') {
+        let from: string | null | undefined;
+        try { from = stateCheckout(db, readProject, picked); } catch { from = undefined; /* file_coverage 칸 없는 옛 DB */ }
+        if (isTaskCheckout(from) && from !== here) otherTaskFrom = from;
+      }
+      const otherTaskTag = otherTaskFrom ? `⚠ another automated task's record — written in ${checkoutLabel(otherTaskFrom)} (other task), not ${checkoutLabel(here)}; not this run's last state` : null;
       const stateLabel = picked.keyed ? '📍 **Earlier state of this task** (same task key — written by an earlier run of this task; this task\'s prompt is the source of truth)'
         : stateKey ? '📍 **State of this task**'
+        : otherTaskFrom && picked.scoped ? `📍 **Record from another automated task (task ${otherTaskFrom} · same scope ${stateScope})** (written in another task checkout — not this run's state; this task's prompt is the source of truth)`
         // T261222-a9c15a: 같은 실행 범위 기록 — 다른 범위(다른 자동 작업)의 결론은 실리지 않는다
         : picked.scoped ? `📍 **Earlier state of scope ${stateScope}** (same run scope — written by an earlier run of this scope; this task's prompt is the source of truth)`
         : stateScope ? `📍 **State of scope ${stateScope}**`
+        : otherTaskFrom && picked.sameRole ? `📍 **Record from another automated task (task ${otherTaskFrom} · same role ${stateRoleEnv})** (written in another task checkout — not this run's state; this task's prompt is the source of truth)`
         // T261222-a68c50: 같은 역할 기록 — 이 작업의 것이라고 단정하지 않는다
         : picked.sameRole ? `📍 **Earlier state of role ${stateRoleEnv}** (same role — may be another task of this role; this task's prompt is the source of truth)`
         : stateRoleEnv ? `📍 **State of role ${stateRoleEnv}**`
@@ -970,7 +982,7 @@ function loadContext(dbPath: string, project: string, source?: string, projectPa
       // T261222-d47e11: 다른 요청(자동 작업 프롬프트)으로 적힌 State — 같은 줄에 그 요청 이름(⚠)을 적는다
       const recIntent = picked.src !== 'none' && !picked.own ? otherIntent(stateIntent(db, readProject, picked)) : null;
       const intentTag = recIntent ? `⚠ written for another request — intent: ${recIntent}` : null;
-      const tail = [readProject !== project ? `routed project ${readProject}` : null, picked.via, picked.meta, olderTag, intentTag].filter(Boolean).join(' · ');
+      const tail = [readProject !== project ? `routed project ${readProject}` : null, picked.via, picked.meta, otherTaskTag, olderTag, intentTag].filter(Boolean).join(' · ');
       // L-74: 24 시간 넘게 낡았으면 글로 적는다 — 시각만 찍어 두면 읽는 쪽이 지금과 비교해야 한다
       const age = staleAge(picked.at, Date.now());
       const stale = age ? `\n⚠ **Stale** — this record is ${age}; it may be from an earlier, different block of work. Check the repo before acting on it.` : '';
